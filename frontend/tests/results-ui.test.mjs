@@ -30,10 +30,61 @@ before(async () => {
   Object.assign(components, await server.ssrLoadModule('/src/utils/connection-geometry.js'));
   Object.assign(components, await server.ssrLoadModule('/src/utils/reportGenerator.ts'));
   Object.assign(components, await server.ssrLoadModule('/src/utils/reportHtml.ts'));
+  Object.assign(components, await server.ssrLoadModule('/src/utils/calculation-preflight.ts'));
+  Object.assign(components, await server.ssrLoadModule('/src/utils/hypotheses.ts'));
+  Object.assign(components, await server.ssrLoadModule('/src/components/ModelCalculationModal.tsx'));
 });
 after(async () => { await server?.close(); });
 
 const render = (component, props) => renderToStaticMarkup(React.createElement(component, props));
+
+test('calculation preflight counts listwise exclusions and blocks incomplete models', () => {
+  const spec = { constructs: [{ id: 'a', name: 'Trust', indicators: ['a1'] }],
+    indicators: [{ id: 'a1', column: 'trust_1' }], paths: [] };
+  const columns = ['trust_1', 'unused', 'weight'];
+  const rows = [[1, null, 1], [2, null, 2], ['-99', 9, 0], [null, 5, 1]];
+  const summary = components.inspectCalculation(spec, columns, rows, [], { missing: 'listwise' });
+  assert.equal(summary.summary, '2 usable cases · 2 excluded by listwise deletion');
+  assert.deepEqual(summary.issues, []);
+  assert.equal(components.inspectCalculation(spec, columns, rows, [], {
+    missing: 'listwise', weightColumn: 'weight', weightAfterListwise: true
+  }).issues.length, 0);
+  assert.match(components.inspectCalculation(spec, columns, rows, [], {
+    missing: 'listwise', weightColumn: 'weight'
+  }).issues[0].message, /weights must be finite and positive/);
+  assert.equal(components.inspectCalculation(spec, columns, rows, [], { missing: 'none' }).issues.length, 1);
+  const modal = render(components.ModelCalculationModal, {
+    isOpen: true, consistent: false, datasetHeaders: columns, datasetRows: rows,
+    spec: { ...spec, constructs: [{ ...spec.constructs[0], indicators: [] }] },
+    onClose() {}, onRun() {}, onConstruct() {},
+  });
+  assert.match(modal, /calculation-preflight" open=""/);
+  assert.match(modal, /Trust.*has no indicators/);
+  assert.match(modal, /Show on canvas/);
+  assert.match(modal, /disabled=""[^>]*>Run model/);
+});
+
+test('preflight keeps small-group cautions nonblocking and counts complete cases by construct', () => {
+  const spec = { constructs: [{ id: 'a', name: 'A', indicators: ['x'] }, { id: 'b', name: 'B', indicators: ['y'] }],
+    indicators: [], paths: [] };
+  const rows = [[1, null, 'A'], [2, 2, 'A'], [3, 3, 'A'], [null, 4, 'B'], [5, 5, 'B'], [6, 6, 'B']];
+  const group = { id: 'selected', name: 'Group A', terms: [], rowIds: [0, 1, 2] };
+  const cols = ['x', 'y', 'group'];
+  const selected = components.inspectCalculation(spec, cols, rows, [group], { missing: 'listwise', selectedGroupId: group.id });
+  assert.equal(selected.summary, '2 usable cases · 1 excluded by listwise deletion · 3 outside selection');
+  assert.equal(selected.issues[0].severity, 'warning');
+  assert.equal(selected.issues[0].action, 'groups');
+  assert.equal(components.inspectCalculation(spec, cols, rows, [], {
+    missing: 'listwise', policy: 'by-construct', minimum: 3
+  }).summary, '5 complete cases per construct');
+  const grouped = components.inspectCalculation(spec, cols, rows, [], {
+    missing: 'listwise', policy: 'strict', groupColumn: 'group', moreCasesThanIndicators: true
+  });
+  assert.deepEqual(grouped.issues.map(issue => issue.message), [
+    'Group “A” has 2 usable cases. At least 3 are required.',
+    'Group “B” has 2 usable cases. At least 3 are required.',
+  ]);
+});
 
 test('study planner offers all supported power analysis modes', () => {
   const html = render(components.PowerAnalysisSelect, { value: 'a_priori', onChange() {} });
@@ -287,6 +338,29 @@ test('bootstrap hypothesis reporting uses the run settings and leaves undefined 
   assert.doesNotMatch(html, /5,000|95% BCa CI/);
   const inference = render(components.BootstrapInference, { results, section: 'paths', constructName: id => id, indicatorName: id => id });
   assert.match(inference, /80% CI/);
+});
+
+test('hypotheses use stable path keys and flag decisions when the evidence changes', () => {
+  const results = {
+    construct_names: { A: 'Trust', B: 'Loyalty', M: 'Satisfaction' },
+    structural: { path_coefficients: { B: { A: 0.2 } } },
+    effects_decomposition: { specific_indirect: [{ path_nodes: ['A', 'M', 'B'], path: 'A -> M -> B', effect: 0.12 }] },
+    significance: { settings: { significance_level: 0.05, tails: 'two', ci_method: 'percentile' },
+      parameter_summary: { 'specific_indirect:A -> M -> B': { p_value: 0.00000024, ci_lower: 0.01, ci_upper: 0.21 } } },
+  };
+  const { rows } = components.getHypothesisEvidence(results);
+  const indirect = rows.find(row => row.kind === 'indirect');
+  const hypotheses = { [indirect.key]: { label: 'H2', statement: 'Satisfaction mediates the effect.', direction: '+', decision: 'supported', evidence: indirect.evidence } };
+  assert.equal(indirect.key, components.hypothesisKey('indirect', ['A', 'M', 'B']));
+  const original = render(components.HypothesisTestingPanel, { results, hypotheses, onSave() {} });
+  assert.match(original, /Satisfaction mediates the effect/);
+  assert.match(original, /2\.4\d*e-7/);
+  assert.match(original, />Supported</);
+  assert.match(original, /<tr data-no-export="true">/);
+  const renamed = { ...results, construct_names: { ...results.construct_names, M: 'Updated mediator' } };
+  assert.match(render(components.HypothesisTestingPanel, { results: renamed, hypotheses }), /H2/);
+  renamed.significance = { ...renamed.significance, parameter_summary: {} };
+  assert.match(render(components.HypothesisTestingPanel, { results: renamed, hypotheses }), /Review needed/);
 });
 
 test('dataset statistics provides normality and group tests without adding a separate page', () => {

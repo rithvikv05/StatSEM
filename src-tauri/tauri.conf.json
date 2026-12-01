@@ -6,6 +6,7 @@
   "build": {
     "frontendDist": "../frontend/dist",
     "devUrl": "http://localhost:5185",
+    "additionalWatchFolders": ["../backend-rust/src"],
     "beforeDevCommand": "node tools/prepare-sidecar.mjs && cd frontend && npm run dev",
     "beforeBuildCommand": "node tools/prepare-sidecar.mjs && cd frontend && npm run build"
   },

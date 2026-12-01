@@ -366,6 +366,51 @@ impl Store {
             json!({"spec":decoded(&row[0])?,"diagram_layout":decoded(&row[1])?,"updated_at":row[2],"model_key":row[3]}),
         )
     }
+    pub fn hypotheses(&self, model: &str) -> Result<Value, String> {
+        if !self.path.exists() { return Ok(json!({})); }
+        let db = self.connect()?;
+        let mut entries = serde_json::Map::new();
+        for row in db.query("SELECT effect_key,hypothesis_json FROM model_hypotheses WHERE model_key=?", &[json!(model)])? {
+            entries.insert(row[0].as_str().ok_or("Invalid hypothesis key")?.into(), decoded(&row[1])?);
+        }
+        Ok(Value::Object(entries))
+    }
+    pub fn save_hypothesis(&self, model: &str, effect: &str, value: &Value) -> Result<Value, String> {
+        let valid = effect.len() <= 4096 && serde_json::from_str::<Vec<String>>(effect).ok().is_some_and(|path| {
+            path.iter().all(|part| !part.is_empty()) && match path.first().map(String::as_str) {
+                Some("path") => path.len() == 3,
+                Some("indirect") => path.len() >= 4,
+                _ => false,
+            }
+        });
+        if !valid {
+            return Err("Invalid hypothesis effect key".into());
+        }
+        let db = self.connect()?;
+        let tx = db.transaction()?;
+        if value.is_null() {
+            db.execute("DELETE FROM model_hypotheses WHERE model_key=? AND effect_key=?", &[json!(model),json!(effect)])?;
+        } else {
+            let label = value["label"].as_str().map(str::trim).filter(|v| !v.is_empty() && v.chars().count() <= 24)
+                .ok_or("Enter a hypothesis label of up to 24 characters")?;
+            let statement = value["statement"].as_str().filter(|v| v.chars().count() <= 500)
+                .ok_or("Hypothesis text must be no longer than 500 characters")?;
+            let direction = value["direction"].as_str().filter(|v| matches!(*v, "+" | "-" | "+/-"))
+                .ok_or("Choose an expected direction")?;
+            let decision = value["decision"].as_str().filter(|v| matches!(*v, "" | "supported" | "not_supported" | "inconclusive"))
+                .ok_or("Invalid hypothesis decision")?;
+            let evidence = value["evidence"].as_str().filter(|v| v.len() <= 512).ok_or("Invalid hypothesis evidence reference")?;
+            let duplicate = db.query("SELECT effect_key FROM model_hypotheses WHERE model_key=? AND label=? COLLATE NOCASE AND effect_key<>?",
+                &[json!(model),json!(label),json!(effect)])?;
+            if !duplicate.is_empty() { return Err(format!("Hypothesis label '{label}' is already in use")); }
+            let data = json!({"label":label,"statement":statement.trim(),"direction":direction,"decision":decision,"evidence":evidence});
+            db.execute("INSERT INTO model_hypotheses(model_key,effect_key,label,hypothesis_json) VALUES (?,?,?,?) ON CONFLICT(model_key,effect_key) DO UPDATE SET label=excluded.label,hypothesis_json=excluded.hypothesis_json",
+                &[json!(model),json!(effect),json!(label),encoded(&data)])?;
+        }
+        modified(&db, &self.now())?;
+        tx.commit()?;
+        Ok(json!({"status":"success"}))
+    }
     pub fn rename_model(&self, key: &str, name: &str) -> Result<Value, String> {
         let name = name.trim();
         if name.is_empty() {
@@ -570,6 +615,11 @@ impl Store {
             .insert("name".into(), json!(name));
         let layout = snapshot.get("diagram_layout").cloned().unwrap_or(json!({}));
         self.save_model(&spec, &layout, Some(id))?;
+        if let Some(entries) = snapshot["results"]["_statsemHypotheses"].as_object() {
+            for (key, hypothesis) in entries {
+                self.save_hypothesis(id, key, hypothesis)?;
+            }
+        }
         if truth(&snapshot["results"]) {
             self.save_results(Results {
                 model_id: Some(id.into()),
@@ -596,6 +646,9 @@ impl Store {
         let spec = model.get("spec").cloned().unwrap_or(json!({}));
         let layout = model.get("diagram_layout").cloned().unwrap_or(json!({}));
         self.save_model(&spec, &layout, Some(target))?;
+        let db = self.connect()?;
+        db.execute("INSERT OR IGNORE INTO model_hypotheses(model_key,effect_key,label,hypothesis_json) SELECT ?,effect_key,label,hypothesis_json FROM model_hypotheses WHERE model_key=?",
+            &[json!(target),json!(source)])?;
         let old = self.load_results("pls", Some(source), None)?;
         if old.get("results").is_some_and(truth) {
             self.save_results(Results {
@@ -961,6 +1014,7 @@ pub fn schema(db: &Connection) -> Result<(), String> {
     for sql in [
         "CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY,value TEXT)",
         "CREATE TABLE IF NOT EXISTS model_spec (id INTEGER PRIMARY KEY,spec_json TEXT,diagram_layout_json TEXT,updated_at TEXT,model_key TEXT UNIQUE)",
+        "CREATE TABLE IF NOT EXISTS model_hypotheses (model_key TEXT NOT NULL,effect_key TEXT NOT NULL,label TEXT NOT NULL COLLATE NOCASE,hypothesis_json TEXT NOT NULL,PRIMARY KEY(model_key,effect_key),UNIQUE(model_key,label))",
         "CREATE TABLE IF NOT EXISTS results (id INTEGER PRIMARY KEY,algorithm TEXT,analysis_type TEXT,results_json TEXT,created_at TEXT,model_key TEXT,spec_json TEXT,diagram_layout_json TEXT,dataset_id TEXT,dataset_hash TEXT,spec_hash TEXT,params_json TEXT)",
         "CREATE TABLE IF NOT EXISTS snapshots (id TEXT PRIMARY KEY,name TEXT NOT NULL,description TEXT,algorithm TEXT NOT NULL,results_json TEXT NOT NULL,model_spec_json TEXT NOT NULL,diagram_layout_json TEXT NOT NULL,created_at TEXT NOT NULL,source_model_id TEXT)",
         "CREATE TABLE IF NOT EXISTS datasets (id TEXT PRIMARY KEY,name TEXT NOT NULL,parent_id TEXT,kind TEXT NOT NULL DEFAULT 'imported',derivation_json TEXT,n_rows INTEGER NOT NULL,n_cols INTEGER NOT NULL,hash TEXT NOT NULL,settings_json TEXT,created_at TEXT NOT NULL,data_groups_json TEXT)",
@@ -1057,6 +1111,36 @@ pub fn scenario(timestamp: String, actions: Vec<Value>) -> Result<Value, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hypotheses_persist_with_models_and_snapshots() {
+        let directory = std::env::temp_dir().join(format!("statsem-hypotheses-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&directory).unwrap();
+        let store = Store::new(directory.join("study.pls"));
+        store.create("Study").unwrap();
+        let path = r#"["path","A","B"]"#;
+        let indirect = r#"["indirect","A","M","B"]"#;
+        let entry = json!({"label":"H1","statement":"A predicts B","direction":"+","decision":"supported","evidence":"test"});
+        store.save_model(&json!({"name":"Model"}), &Value::Null, Some("model")).unwrap();
+        store.save_hypothesis("model", path, &entry).unwrap();
+        assert!(store.save_hypothesis("model", indirect, &entry).is_err());
+        assert!(store.hypotheses("other").unwrap().as_object().unwrap().is_empty());
+        store.rename_model("model", "Renamed").unwrap();
+        assert_eq!(store.hypotheses("model").unwrap()[path], entry);
+        store.duplicate_model("model", "copy").unwrap();
+        assert_eq!(store.hypotheses("copy").unwrap()[path], entry);
+        let snapshot = store.save_snapshot(Snapshot {
+            name: "Original run".into(),
+            spec: json!({"name":"Model"}),
+            results: json!({"_statsemHypotheses": store.hypotheses("model").unwrap()}),
+            ..Default::default()
+        }).unwrap();
+        store.save_hypothesis("model", path, &Value::Null).unwrap();
+        assert!(store.hypotheses("model").unwrap().as_object().unwrap().is_empty());
+        let snapshot_id = snapshot["id"].as_str().unwrap();
+        store.model_from_snapshot(snapshot_id, "restored", "Restored").unwrap();
+        assert_eq!(store.hypotheses("restored").unwrap()[path], entry);
+        fs::remove_dir_all(directory).unwrap();
+    }
     #[test]
     fn dataset_statistics_are_isolated_and_recoverable() {
         let directory = std::env::temp_dir().join(format!("statsem-dataset-results-{}", uuid::Uuid::new_v4()));

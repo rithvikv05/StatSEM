@@ -951,3 +951,150 @@
     page-break-after: auto;
   }
 }
+
+.hypotheses-panel__statement,
+.hypotheses-panel__note { color: var(--color-text-muted); font-size: var(--text-xs); }
+.hypotheses-panel__statement { display: block; margin-top: 3px; white-space: normal; overflow-wrap: anywhere; }
+.hypotheses-panel__note { margin: 8px 0 0; }
+.hypotheses-panel__sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.hypotheses-editor {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  margin-bottom: 12px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-surface);
+}
+.hypotheses-editor h3 { margin: 0; font-size: var(--text-sm); }
+.hypotheses-editor label { display: grid; gap: 4px; min-width: 0; font-size: var(--text-xs); }
+.hypotheses-editor input, .hypotheses-editor select, .hypotheses-editor textarea { width: 100%; min-width: 0; }
+.hypotheses-editor textarea { min-height: 52px; resize: vertical; padding: 6px 8px; font: inherit; }
+.hypotheses-editor__fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr)); gap: 8px; }
+.hypotheses-editor__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.hypotheses-panel__missing { margin: 12px 0 0; color: var(--color-text-secondary); font-size: var(--text-xs); }
+.hypotheses-panel__missing summary { cursor: pointer; }
+.hypotheses-panel__missing li { margin-top: 5px; }
+.hypotheses-panel__missing button { margin-left: 8px; }
+
+/* Results tables */
+.table-container, .scientific-table-wrap, .inline-analysis__content {
+  min-width: 0;
+  overflow-x: auto;
+}
+.scientific-table-wrap {
+  border: 0;
+  border-radius: 0;
+  background: var(--color-bg-surface);
+}
+.scientific-table, .results-table {
+  width: 100%;
+  min-width: max-content;
+  border-collapse: collapse;
+  border-top: 1px solid var(--color-border-strong);
+  border-bottom: 1px solid var(--color-border-strong);
+  border-radius: 0;
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.scientific-table thead tr, .results-table thead tr {
+  background: var(--color-bg-surface);
+  border-bottom: 1px solid var(--color-border-strong);
+}
+.scientific-table th, .results-table th {
+  padding: 7px 12px;
+  color: var(--color-text-secondary);
+  font: 600 var(--text-xs)/1.35 var(--font-sans);
+  text-transform: none;
+  letter-spacing: normal;
+  text-align: center;
+  white-space: nowrap;
+}
+.scientific-table thead tr.table-column-groups th,
+.results-table thead tr.table-column-groups th,
+.scientific-table thead th[colspan]:not([colspan="1"]),
+.results-table thead th[colspan]:not([colspan="1"]) {
+  color: var(--color-accent);
+  background: var(--color-accent-subtle);
+  text-align: center;
+  border-right: 1px solid var(--color-border-default);
+}
+.scientific-table thead tr.table-column-groups th:last-child,
+.results-table thead tr.table-column-groups th:last-child { border-right: 0; }
+.scientific-table tbody tr, .results-table tbody tr { border-bottom: 1px solid var(--color-border-subtle); }
+.scientific-table tbody tr:last-child, .results-table tbody tr:last-child { border-bottom: 0; }
+.scientific-table td, .results-table td {
+  padding: 7px 12px;
+  text-align: center;
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums lining-nums;
+  white-space: nowrap;
+}
+.scientific-table th:first-child, .results-table th:first-child,
+.scientific-table td:first-child, .results-table td:first-child {
+  text-align: left;
+  padding-left: 12px;
+  background: transparent;
+  border-right: 0;
+}
+.scientific-table tbody td:first-child, .results-table tbody td:first-child {
+  min-width: 150px;
+  max-width: 360px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.scientific-table--sticky-first tbody td:first-child,
+.scientific-table--sticky-first thead th:first-child { background: var(--color-bg-surface); }
+
+/* Keep result labels compact and table controls outside the header. */
+.table-container .construct-dot { display: none; }
+.table-container .scientific-table,
+.table-container .results-table { width: max-content !important; min-width: 100%; }
+.table-container .scientific-table td,
+.table-container .scientific-table th,
+.table-container .results-table td,
+.table-container .results-table th { font-family: var(--font-sans) !important; }
+.table-container .scientific-table td:first-child,
+.table-container .results-table td:first-child { min-width: 0; max-width: 280px; }
+.table-container .scientific-table-wrap > div { max-width: 100%; overflow-x: auto !important; }
+.results-table-view-switch { display: flex; justify-content: flex-end; gap: 2px; margin: 0 0 10px; }
+.results-table-view-switch button {
+  padding: 5px 10px; border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-sm); background: var(--color-bg-surface);
+  color: var(--color-text-secondary); font: 500 var(--text-xs) var(--font-sans); cursor: pointer;
+}
+.results-table-view-switch button[aria-pressed="true"] {
+  color: var(--color-accent); border-color: var(--color-accent-border); background: var(--color-accent-subtle);
+}
+
+.results-table-view-switch { margin: 10px 0 0; }
+
+.bootstrap-inference__status,
+.bootstrap-inference__warning {
+  margin: 0 0 10px;
+  font: 400 var(--text-xs)/1.5 var(--font-sans);
+  color: var(--color-text-muted);
+}
+.bootstrap-inference__warning {
+  color: var(--color-text-secondary);
+  border-left: 2px solid var(--color-accent);
+  padding-left: 9px;
+}
+
+/* Keep the selected results title and its context readable at narrow widths. */
+.report-header__title { flex-wrap: wrap; row-gap: 2px; }
+.report-header__name, .report-header__title-sub {
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+}
+.report-header__title-sub { max-width: none; font-family: var(--font-sans); }
+
+/* Apply the path table's type and alignment to all result table variants. */
+.table-container table td, .table-container table th {
+  font-family: var(--font-sans) !important;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.table-container table { max-width: none; }

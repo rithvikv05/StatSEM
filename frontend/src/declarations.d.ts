@@ -9,6 +9,8 @@ declare module '*/utils/model-canvas' {
   export const subscribeCanvasZoom: (listener: () => void) => () => void;
   export const ModelCanvas: any;
   export const exportModelSpec: () => any;
+  export const selectCanvasNodeById: (id: string) => void;
+  export const getDisconnectedConstructIds: () => string[];
   export const getModelCanvasState: () => any;
   export const loadModelCanvasState: (state: any) => void;
   export const setCanvasResults: (results: any) => void;

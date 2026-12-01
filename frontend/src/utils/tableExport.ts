@@ -55,7 +55,7 @@ function expandRows(rows: HTMLTableRowElement[]): string[][] {
 export function extractTableData(table: HTMLTableElement | HTMLElement): ExtractedTableData {
   if (table instanceof HTMLTableElement) {
     const head = Array.from(table.tHead?.rows || []);
-    const body = Array.from(table.rows).filter(row => !head.includes(row));
+    const body = Array.from(table.rows).filter(row => !head.includes(row) && !row.matches('[data-no-export="true"]'));
     const labels = expandRows(head.length ? head : body.splice(0, 1));
     const rows = expandRows(body);
     const width = [...labels, ...rows].reduce((max, row) => Math.max(max, row.length), 0);

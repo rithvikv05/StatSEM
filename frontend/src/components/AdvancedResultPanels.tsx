@@ -122,7 +122,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
         </div>
 
         {/* Detailed Table */}
-        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflow: 'hidden' }}>
+        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflowX: 'auto' }}>
           <table className="results-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead>
               <tr style={{ backgroundColor: 'var(--color-bg-surface)', borderBottom: '1px solid var(--color-border-subtle)', textAlign: 'left' }}>
@@ -198,7 +198,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
 
         {/* Construct Level Q² */}
         <h4 style={{ margin: '0 0 12px', fontSize: 14, fontWeight: 600 }}>Construct Cross-Validated Redundancy</h4>
-        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflow: 'hidden', marginBottom: 24 }}>
+        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflowX: 'auto', marginBottom: 24 }}>
           <table className="results-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead>
               <tr style={{ backgroundColor: 'var(--color-bg-surface)', borderBottom: '1px solid var(--color-border-subtle)', textAlign: 'left' }}>
@@ -253,7 +253,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
         {q2Effects.length > 0 && (
           <div>
             <h4 style={{ margin: '0 0 12px', fontSize: 14, fontWeight: 600 }}>Relative Predictive Effect Sizes (q²)</h4>
-            <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflow: 'hidden' }}>
+            <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflowX: 'auto' }}>
               <table className="results-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
                 <thead>
                   <tr style={{ backgroundColor: 'var(--color-bg-surface)', borderBottom: '1px solid var(--color-border-subtle)', textAlign: 'left' }}>
@@ -365,7 +365,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
 
         {/* Effects Decomposition Table */}
         <h4 style={{ margin: '0 0 12px', fontSize: 14, fontWeight: 600 }}>Effects Decomposition</h4>
-        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflow: 'hidden' }}>
+        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflowX: 'auto' }}>
           <table className="results-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead>
               <tr style={{ backgroundColor: 'var(--color-bg-surface)', borderBottom: '1px solid var(--color-border-subtle)', textAlign: 'left' }}>
@@ -579,7 +579,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
             </div>
 
             {/* Interaction Paths Table */}
-            <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflow: 'hidden', marginBottom: 20 }}>
+            <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflowX: 'auto', marginBottom: 20 }}>
               <div style={{ padding: '12px 16px', backgroundColor: 'var(--color-bg-surface)', borderBottom: '1px solid var(--color-border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <strong style={{ fontSize: 13, color: 'var(--color-text-primary)' }}>Interaction Effects &amp; Kenny (2016) f² Summary</strong>
                 <span style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>Significance via two-tailed bootstrapping</span>
@@ -817,7 +817,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
                   const isIndexSig = bInf.index_significant ?? false;
 
                   return (
-                    <div key={cIdx} style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflow: 'hidden', marginBottom: 24, backgroundColor: 'var(--color-bg-surface)' }}>
+                    <div key={cIdx} style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflowX: 'auto', marginBottom: 24, backgroundColor: 'var(--color-bg-surface)' }}>
                       {/* Chain Header */}
                       <div style={{ padding: '14px 18px', borderBottom: '1px solid var(--color-border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                         <div>
@@ -942,7 +942,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
         </div>
 
         {/* Priority Matrix Table */}
-        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflow: 'hidden' }}>
+        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflowX: 'auto' }}>
           <table className="results-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead>
               <tr style={{ backgroundColor: 'var(--color-bg-surface)', borderBottom: '1px solid var(--color-border-subtle)', textAlign: 'left' }}>
@@ -1036,7 +1036,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
         </div>
 
         {/* Prediction Metrics Table */}
-        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflow: 'hidden' }}>
+        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflowX: 'auto' }}>
           <table className="results-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead>
               <tr style={{ backgroundColor: 'var(--color-bg-surface)', borderBottom: '1px solid var(--color-border-subtle)', textAlign: 'left' }}>
@@ -1174,7 +1174,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
         </div>
 
         {/* Nonredundant Tetrads Table */}
-        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflow: 'hidden', marginBottom: 24 }}>
+        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflowX: 'auto', marginBottom: 24 }}>
           <div style={{ padding: '12px 14px', backgroundColor: 'var(--color-bg-surface)', borderBottom: '1px solid var(--color-border-subtle)', fontWeight: 600, fontSize: 13 }}>
             Nonredundant Tetrad Test Results
           </div>
@@ -1293,7 +1293,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
           </div>
 
           {/* Model Summary Table across all quadratic terms */}
-          <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflow: 'hidden', marginBottom: 24, backgroundColor: 'var(--color-bg-surface)' }}>
+          <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflowX: 'auto', marginBottom: 24, backgroundColor: 'var(--color-bg-surface)' }}>
             <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--color-border-subtle)', fontWeight: 600, fontSize: 13, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <span>Quadratic Effects Summary Table</span>
               <span style={{ fontSize: 11, color: 'var(--color-text-muted)', fontWeight: 400 }}>Kenny (2015) criteria: f² ≥ 0.01 small, ≥ 0.05 med, ≥ 0.10 large</span>
@@ -1495,7 +1495,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
             </div>
 
             {/* Marginal Effects Table */}
-            <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflow: 'hidden', backgroundColor: 'var(--color-bg-surface)' }}>
+            <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflowX: 'auto', backgroundColor: 'var(--color-bg-surface)' }}>
               <div style={{ padding: '12px 14px', borderBottom: '1px solid var(--color-border-subtle)', fontWeight: 600, fontSize: 13, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <span>Marginal Effects across Predictor Levels</span>
                 <span style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>dy/dx = β₁ + 2β₂x</span>
@@ -1644,7 +1644,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
             </div>
           </div>
 
-          <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflow: 'hidden' }}>
+          <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflowX: 'auto' }}>
             <div style={{ padding: '12px 14px', backgroundColor: 'var(--color-bg-surface)', borderBottom: '1px solid var(--color-border-subtle)', fontWeight: 600, fontSize: 13 }}>
               Marginal Slopes across Predictor Levels
             </div>
@@ -1777,7 +1777,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
         </div>
 
         {/* HOC-LOC Loadings Table */}
-        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflow: 'hidden', marginBottom: 24 }}>
+        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflowX: 'auto', marginBottom: 24 }}>
           <div style={{ padding: '12px 14px', backgroundColor: 'var(--color-bg-surface)', borderBottom: '1px solid var(--color-border-subtle)', fontWeight: 600, fontSize: 13 }}>
             HOC–LOC Measurement Relationships
           </div>
@@ -1820,7 +1820,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
 
         {/* Total Effects Table */}
         {Object.keys(total_effects_analysis).length > 0 && (
-          <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflow: 'hidden' }}>
+          <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflowX: 'auto' }}>
             <div style={{ padding: '12px 14px', backgroundColor: 'var(--color-bg-surface)', borderBottom: '1px solid var(--color-border-subtle)', fontWeight: 600, fontSize: 13 }}>
               Becker et al. (2012) Collect-Type Total Effects Analysis
             </div>
@@ -1898,7 +1898,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
         </div>
 
         {/* Step 1 & 2 Table */}
-        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflow: 'hidden', marginBottom: 24 }}>
+        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflowX: 'auto', marginBottom: 24 }}>
           <div style={{ padding: '12px 14px', backgroundColor: 'var(--color-bg-surface)', borderBottom: '1px solid var(--color-border-subtle)', fontWeight: 600, fontSize: 13 }}>
             Step 2: Compositional Invariance (Correlation c ≥ 5% Quantile)
           </div>
@@ -1941,7 +1941,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
         </div>
 
         {/* Step 3 Table */}
-        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflow: 'hidden' }}>
+        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflowX: 'auto' }}>
           <div style={{ padding: '12px 14px', backgroundColor: 'var(--color-bg-surface)', borderBottom: '1px solid var(--color-border-subtle)', fontWeight: 600, fontSize: 13 }}>
             Step 3: Equality of Composite Means and Variances
           </div>
@@ -2078,7 +2078,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
         </div>
 
         {/* Omnibus Test Table */}
-        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflow: 'hidden', marginBottom: 24 }}>
+        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflowX: 'auto', marginBottom: 24 }}>
           <div style={{ padding: '12px 14px', backgroundColor: 'var(--color-bg-surface)', borderBottom: '1px solid var(--color-border-subtle)', fontWeight: 600, fontSize: 13 }}>
             Omnibus Variance Ratio (FR) Test Results
           </div>
@@ -2117,7 +2117,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
 
         {/* Post-Hoc Pairwise Matrix */}
         {post_hoc_pairwise.length > 0 && (
-          <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflow: 'hidden' }}>
+          <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflowX: 'auto' }}>
             <div style={{ padding: '12px 14px', backgroundColor: 'var(--color-bg-surface)', borderBottom: '1px solid var(--color-border-subtle)', fontWeight: 600, fontSize: 13 }}>
               Post-Hoc Pairwise Permutation Tests
             </div>
@@ -2216,7 +2216,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
 
         {/* Logistic Regression Table */}
         {logistic_regression.coefficients_table && (
-          <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflow: 'hidden', marginBottom: 24 }}>
+          <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflowX: 'auto', marginBottom: 24 }}>
             <div style={{ padding: '12px 14px', backgroundColor: 'var(--color-bg-surface)', borderBottom: '1px solid var(--color-border-subtle)', fontWeight: 600, fontSize: 13 }}>
               Binary Logistic Regression on Segment Membership (Exhibit 5.17)
             </div>
@@ -2699,7 +2699,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
         </div>
 
         {/* Bottleneck Table */}
-        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflow: 'hidden' }}>
+        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflowX: 'auto' }}>
           <div style={{ padding: '12px 14px', backgroundColor: 'var(--color-bg-surface)', borderBottom: '1px solid var(--color-border-subtle)', fontWeight: 600, fontSize: 13 }}>
             Bottleneck Thresholds Table
           </div>

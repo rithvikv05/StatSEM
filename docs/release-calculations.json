@@ -171,6 +171,7 @@
     "/project/delete-snapshot",
     "/project/duplicate-model",
     "/project/get-snapshot",
+    "/project/hypotheses",
     "/project/list-snapshots",
     "/project/load-data",
     "/project/load-model",

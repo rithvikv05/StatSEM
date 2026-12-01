@@ -6,6 +6,8 @@ import type { DataGroup } from '../mga/types';
 import type { ModelCalculationSettings } from './ModelCalculationModal';
 import { getGroupRows } from '../mga/groupUtils';
 import { PlsSetupTab, DataSetupTab, CalculationTabSlider, type PlsSetupSettings, type DataSetupSettings } from './CalculationCommonTabs';
+import { CalculationPreflight } from './CalculationPreflight';
+import { inspectCalculation } from '../utils/calculation-preflight';
 
 interface BootstrapModalProps {
   isOpen: boolean;
@@ -21,6 +23,9 @@ interface BootstrapModalProps {
   initialSettings?: Partial<ModelCalculationSettings>;
   onComplete: (results: any) => void;
   onClose: () => void;
+  onConstruct?: (id: string) => void;
+  onDataset?: () => void;
+  onGroups?: () => void;
 }
 
 export const BootstrapModal: React.FC<BootstrapModalProps> = ({
@@ -37,6 +42,9 @@ export const BootstrapModal: React.FC<BootstrapModalProps> = ({
   initialSettings,
   onComplete,
   onClose,
+  onConstruct,
+  onDataset,
+  onGroups,
 }) => {
   const [activeTab, setActiveTab] = useState<'bootstrap' | 'pls' | 'data'>('bootstrap');
   const [stage, setStage] = useState<'config' | 'running' | 'completed' | 'cancelled' | 'error'>('config');
@@ -88,6 +96,18 @@ export const BootstrapModal: React.FC<BootstrapModalProps> = ({
       return { id, label: match?.column || id };
     });
   }, [spec]);
+  const preflight = useMemo(() => isOpen && stage !== 'running' ? inspectCalculation(spec, datasetHeaders, datasetRows, dataGroups, {
+    missing: dataSetup.missing_treatment, selectedGroupId: dataSetup.selected_data_group_id,
+    filter: dataSetup.data_filter, weightColumn: dataSetup.weight_column, weightAfterListwise: true,
+  }) : null, [isOpen, stage, spec, datasetHeaders, datasetRows, dataGroups, dataSetup]);
+  const validResampling = Number.isInteger(nBoot) && nBoot >= 2 &&
+    (randomSeed || (Number.isSafeInteger(seed) && seed >= 0)) && alpha > 0 && alpha < 0.5 &&
+    (ciMethod !== 'studentized' || (Number.isInteger(studentizedResamples) && studentizedResamples >= 10));
+  const issues = [...(preflight?.issues ?? [])];
+  if (!validResampling) issues.push({ message: 'Review the resample count, seed and significance level. Studentized intervals need at least 10 inner resamples.', action: 'settings' });
+  if (ciMethod === 'bca' && ((preflight?.usable ?? 0) > 500 || (dataSetup.missing_treatment === 'mean' && preflight?.hasMissing))) {
+    issues.push({ message: 'BCa intervals require complete data and at most 500 usable cases.', action: 'settings' });
+  }
 
   useEffect(() => {
     if (isOpen) {
@@ -125,20 +145,8 @@ export const BootstrapModal: React.FC<BootstrapModalProps> = ({
   }, [isOpen]);
 
   const handleStart = async () => {
+    if (issues.some(issue => issue.severity !== 'warning')) return;
     try {
-      if (
-        !Number.isInteger(nBoot) ||
-        nBoot < 2 ||
-        !Number.isSafeInteger(seed) ||
-        seed < 0 ||
-        alpha <= 0 ||
-        alpha >= 0.5 ||
-        (ciMethod === 'studentized' && (!Number.isInteger(studentizedResamples) || studentizedResamples < 10))
-      ) {
-        setStage('error');
-        setErrorMsg('Enter valid resampling counts, seed, and significance level. Studentized intervals require at least 10 inner resamples.');
-        return;
-      }
       hasCompletedRef.current = false;
       setStage('running');
       setCurrent(0);
@@ -530,6 +538,9 @@ export const BootstrapModal: React.FC<BootstrapModalProps> = ({
           )}
         </div>
 
+        {stage !== 'running' && <CalculationPreflight estimator={consistent ? 'Consistent PLS-SEM bootstrap' : 'PLS-SEM bootstrap'}
+          summary={preflight?.summary ?? ''} issues={issues} onSettings={() => setActiveTab('bootstrap')}
+          onData={datasetHeaders.length ? () => setActiveTab('data') : onDataset} onConstruct={onConstruct} onGroups={onGroups} />}
         <div className="modal__footer">
           {stage === 'running' ? (
             <button className="modal__btn-cancel" onClick={handleCancel}>
@@ -540,7 +551,7 @@ export const BootstrapModal: React.FC<BootstrapModalProps> = ({
               <button className="modal__btn-cancel" onClick={onClose}>
                 Cancel
               </button>
-              <button className="modal__btn-create" onClick={handleStart}>
+              <button className="modal__btn-create" disabled={issues.some(issue => issue.severity !== 'warning')} onClick={handleStart}>
                 Start calculation
               </button>
             </>

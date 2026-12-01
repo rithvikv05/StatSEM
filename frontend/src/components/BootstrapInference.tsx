@@ -29,11 +29,11 @@ export const BootstrapInference: React.FC<{
     : 'Confidence interval';
   return <>
     {typeof significance?.actual_samples === 'number' && typeof significance?.n_boot === 'number' &&
-      <p>Successful bootstrap samples: {significance.actual_samples} / {significance.n_boot}.</p>}
+      <p className="bootstrap-inference__status" data-report-note>Successful bootstrap samples: {significance.actual_samples.toLocaleString()} / {significance.n_boot.toLocaleString()}.</p>}
     {Array.isArray(significance?.warnings) && significance.warnings.map((warning: string, index: number) =>
-      <p role="alert" key={index}>{warning}</p>)}
+      <p className="bootstrap-inference__warning" role="alert" key={index}>{warning}</p>)}
     <table className="scientific-table">
-      <thead><tr><th>{section === 'paths' ? 'Path' : 'Construct'}</th>{section === 'loadings' && <th>Indicator</th>}<th>Original</th><th>Sample mean</th><th>Std. error</th><th>t-statistic</th><th>p-value</th><th>{intervalLabel}</th></tr></thead>
+      <thead><tr><th>{section === 'paths' ? 'Path' : 'Construct'}</th>{section === 'loadings' && <th>Indicator</th>}<th>Original</th><th>Sample mean</th><th>Standard error</th><th><i>t</i> statistic</th><th><i>p</i> value</th><th>{intervalLabel}</th></tr></thead>
       <tbody>{rows.length ? rows.map((row: any, index: number) => {
         const p = row.p_value;
         const low = row.ci_low ?? row.ci_lower, high = row.ci_high ?? row.ci_upper;

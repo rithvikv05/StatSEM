@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import type { ModelSpec } from '../utils/api';
 import type { DataGroup } from '../mga/types';
 import { PlsSetupTab, DataSetupTab, CalculationTabSlider, type PlsSetupSettings, type DataSetupSettings } from './CalculationCommonTabs';
+import { CalculationPreflight } from './CalculationPreflight';
+import { inspectCalculation } from '../utils/calculation-preflight';
 
 export type ModelCalculationSettings = {
   inner_weighting: 'path' | 'factor' | 'centroid';
@@ -33,7 +35,11 @@ export function ModelCalculationModal({
   dataGroups = [],
   datasetHeaders = [],
   datasetRows = [],
+  disconnectedConstructs = [],
   onClose,
+  onConstruct,
+  onDataset,
+  onGroups,
   onRun,
   submitLabel = 'Run model',
 }: {
@@ -44,7 +50,11 @@ export function ModelCalculationModal({
   dataGroups?: DataGroup[];
   datasetHeaders?: string[];
   datasetRows?: unknown[][];
+  disconnectedConstructs?: string[];
   onClose: () => void;
+  onConstruct?: (id: string) => void;
+  onDataset?: () => void;
+  onGroups?: () => void;
   onRun: (settings: ModelCalculationSettings) => void;
   submitLabel?: string;
 }) {
@@ -60,6 +70,12 @@ export function ModelCalculationModal({
       return { id, label: match?.column || id };
     });
   }, [spec]);
+  const preflight = React.useMemo(() => isOpen ? inspectCalculation(spec, datasetHeaders, datasetRows, dataGroups, {
+    missing: settings.missing_treatment,
+    selectedGroupId: settings.selected_data_group_id,
+    filter: settings.data_filter,
+    weightColumn: settings.weight_column,
+  }) : null, [isOpen, spec, datasetHeaders, datasetRows, dataGroups, settings.missing_treatment, settings.selected_data_group_id, settings.data_filter, settings.weight_column]);
 
   if (!isOpen) return null;
 
@@ -77,6 +93,13 @@ export function ModelCalculationModal({
     settings.max_iter <= 5000 &&
     settings.tolerance > 0 &&
     settings.tolerance <= 0.01;
+  const issues = [...(preflight?.issues ?? [])];
+  for (const construct of spec?.constructs ?? []) {
+    if (disconnectedConstructs.includes(construct.id)) {
+      issues.push({ message: `Connect construct “${construct.name}” to the model.`, constructId: construct.id });
+    }
+  }
+  if (!valid) issues.push({ message: validWeights ? 'Review the iteration limit and tolerance.' : 'Provide finite initial weights with at least one nonzero weight per construct.', action: 'settings' });
 
   const plsValues: PlsSetupSettings = {
     inner_weighting: settings.inner_weighting,
@@ -172,11 +195,14 @@ export function ModelCalculationModal({
           )}
         </div>
 
+        <CalculationPreflight estimator={consistent ? 'Consistent PLS-SEM' : 'PLS-SEM'}
+          summary={preflight?.summary ?? ''} issues={issues} onSettings={() => setActiveTab('pls')}
+          onData={datasetHeaders.length ? () => setActiveTab('data') : onDataset} onConstruct={onConstruct} onGroups={onGroups} />
         <div className="modal__footer">
           <button className="modal__btn-cancel" onClick={onClose}>
             Cancel
           </button>
-          <button className="modal__btn-create" disabled={!valid} onClick={() => onRun(settings)}>
+          <button className="modal__btn-create" disabled={issues.some(issue => issue.severity !== 'warning')} onClick={() => onRun(settings)}>
             {submitLabel}
           </button>
         </div>

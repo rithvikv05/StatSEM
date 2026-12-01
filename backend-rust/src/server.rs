@@ -392,6 +392,14 @@ fn route(
                 project(&body, query)?.load_model(query.get("model_id").map(String::as_str))?;
             Ok(out)
         }
+        ("GET", "/project/hypotheses") => project(&body, query)?
+            .hypotheses(query.get("model_id").map(String::as_str).unwrap_or("default")),
+        ("POST", "/project/hypotheses") => {
+            let model = text(&body, query, "model_id").unwrap_or_else(|| "default".into());
+            let effect = body["effect_key"].as_str().ok_or("effect_key required")?;
+            let value = body.get("hypothesis").ok_or("hypothesis required")?;
+            project(&body, query)?.save_hypothesis(&model, effect, value)
+        }
         ("POST", "/project/duplicate-model") => {
             let store = project(&body, query)?;
             store.duplicate_model(

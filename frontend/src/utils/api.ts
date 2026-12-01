@@ -1,4 +1,5 @@
 import type { StructuralAnalysis } from './model-families';
+import type { Hypotheses, Hypothesis } from './hypotheses';
 import { getCachedTokenString } from './license';
 import { invoke } from '@tauri-apps/api/core';
 import { DEFAULT_DECIMAL_DIGITS, normalizeDecimalDigits } from './number-format';
@@ -808,6 +809,24 @@ export const api = {
     if (onError) ws.onerror = onError;
     if (onClose) ws.onclose = onClose;
     return ws;
+  },
+
+  async loadHypotheses(projectPath: string, modelId: string): Promise<Hypotheses> {
+    const query = new URLSearchParams({ path: projectPath, model_id: modelId });
+    const response = await fetch(`${API_BASE}/project/hypotheses?${query}`);
+    const result = await response.json();
+    if (!response.ok || result.error) throw new Error(result.error || 'Could not load hypotheses.');
+    return result;
+  },
+
+  async saveHypothesis(projectPath: string, modelId: string, effectKey: string, hypothesis: Hypothesis | null) {
+    const response = await fetch(`${API_BASE}/project/hypotheses`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project_path: projectPath, model_id: modelId, effect_key: effectKey, hypothesis }),
+    });
+    const result = await response.json();
+    if (!response.ok || result.error) throw new Error(result.error || 'Could not save the hypothesis.');
   },
 
   async saveSnapshot(data: {

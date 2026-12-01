@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
+import { CalculationPreflight } from '../components/CalculationPreflight';
 import { Checkbox } from '../components/Checkbox';
 import type { DataGroup, MgaReport } from './types';
 import { checkGroupPairPreflight, getGroupRows, type InitialPlsLikeSettings } from './groupUtils';
@@ -160,6 +161,9 @@ export const MgaDialog: React.FC<MgaDialogProps> = ({
     () => (isOpen ? checkGroupPairPreflight(columns, rows, spec, groupA || undefined, groupB || undefined, parsedSigLevel) : { blockingError: null, warnings: [] }),
     [isOpen, columns, rows, spec, groupA, groupB, parsedSigLevel]
   );
+
+  const identicalGroups = selectedGroupAIds.length === 1 && selectedGroupBIds.length === 1 &&
+    selectedGroupAIds[0] === selectedGroupBIds[0];
 
   if (!isOpen) return null;
 
@@ -457,20 +461,6 @@ export const MgaDialog: React.FC<MgaDialogProps> = ({
                     </div>
                   </div>
 
-                  {preflight.blockingError && (
-                    <div className="results-notice results-notice--danger">{preflight.blockingError}</div>
-                  )}
-
-                  {!preflight.blockingError && preflight.warnings.length > 0 && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                      {preflight.warnings.map((w, idx) => (
-                        <div key={idx} className="results-notice results-notice--warn">
-                          <AlertTriangle size={14} />
-                          <span>{w.message}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
                 </div>
               )}
 
@@ -546,6 +536,13 @@ export const MgaDialog: React.FC<MgaDialogProps> = ({
           )}
         </div>
 
+        {stage !== 'running' && <CalculationPreflight estimator="Bootstrap MGA"
+          summary={groupA && groupB ? `Group A · ${groupA.recordCount.toLocaleString()} selected · Group B · ${groupB.recordCount.toLocaleString()} selected` : ''}
+          issues={preflight.blockingError ? [{ message: preflight.blockingError, action: 'settings' }] :
+            !groupA || !groupB ? [{ message: 'Choose both groups to compare.', action: 'settings' }] :
+            identicalGroups ? [{ message: 'Choose two different groups.', action: 'settings' }] :
+              preflight.warnings.map(warning => ({ message: warning.message, severity: 'warning', action: 'settings' }))}
+          onSettings={() => setActiveTab('mga')} />}
         <div className="modal__footer">
           {stage === 'running' ? (
             <button className="modal__btn-cancel" type="button" onClick={handleCancel}>
@@ -560,7 +557,7 @@ export const MgaDialog: React.FC<MgaDialogProps> = ({
                 className="modal__btn-create"
                 type="button"
                 onClick={handleRun}
-                disabled={Boolean(!groupA || !groupB || (selectedGroupAIds.length === 1 && selectedGroupBIds.length === 1 && selectedGroupAIds[0] === selectedGroupBIds[0]) || preflight.blockingError)}
+                disabled={Boolean(!groupA || !groupB || identicalGroups || preflight.blockingError)}
               >
                 Calculate
               </button>

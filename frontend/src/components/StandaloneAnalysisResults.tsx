@@ -75,7 +75,7 @@ export const StandaloneAnalysisResults: React.FC<{ id: string; data: any; sectio
       r_squared: 'R²', adjusted_r_squared: 'Adjusted R²', sse: 'Residual sum of squares', rmse: 'RMSE',
       residual_standard_error: 'Residual standard error', f: 'F', df_model: 'Model df', df_residual: 'Residual df',
       model_p_value: 'Model p-value', log_likelihood: 'Log likelihood', null_log_likelihood: 'Null log likelihood',
-      deviance: 'Deviance', likelihood_ratio: 'Likelihood-ratio chi-square', aic: 'AIC', bic: 'BIC',
+      deviance: 'Deviance', likelihood_ratio: 'Likelihood-ratio χ²', aic: 'AIC', bic: 'BIC',
       mcfadden_r_squared: 'McFadden R²', accuracy: 'In-sample accuracy', fit: 'FIT', fit_measurement: 'FITm',
       fit_structural: 'FITs', afit: 'Adjusted FIT', modeled_fit: 'FIT for modeled equations', objective: 'Residual objective', modeled_objective: 'Modeled-equation residual objective', modeled_responses: 'Modeled responses',
     };
@@ -116,9 +116,9 @@ export const StandaloneAnalysisResults: React.FC<{ id: string; data: any; sectio
   }
   if (id === 'cbsem') {
     const fitLabels: [string, string][] = [
-      ['chi_square', 'Chi-square'], ['df', 'Degrees of freedom'], ['p_value', 'Chi-square p-value'],
-      ['n_parameters', 'Free parameters'], ['chi_square_over_df', 'Chi-square / df'],
-      ['baseline_chi_square', 'Baseline chi-square'], ['baseline_df', 'Baseline degrees of freedom'],
+      ['chi_square', 'χ²'], ['df', 'Degrees of freedom'], ['p_value', 'χ² p value'],
+      ['n_parameters', 'Free parameters'], ['chi_square_over_df', 'χ² / df'],
+      ['baseline_chi_square', 'Baseline χ²'], ['baseline_df', 'Baseline degrees of freedom'],
       ['cfi', 'CFI'], ['tli', 'TLI'], ['nfi', 'NFI'], ['rmsea', 'RMSEA'], ['srmr', 'SRMR'],
       ['rmsea_ci_lower', 'RMSEA 90% CI lower'], ['rmsea_ci_upper', 'RMSEA 90% CI upper'],
       ['gfi', 'GFI'], ['agfi', 'AGFI'], ['pgfi', 'PGFI'],
@@ -153,12 +153,12 @@ export const StandaloneAnalysisResults: React.FC<{ id: string; data: any; sectio
   }
   if (id === 'cbsem_comparison' || id === 'cbsem_mga_comparison') {
     const summary = (name: string, fit: any) => [name, fmt(fit?.chi_square), fit?.df, fmt(fit?.log_likelihood), fmt(fit?.aic), fmt(fit?.bic)];
-    const headers = ['Model', 'Chi-square', 'df', 'Log likelihood', 'AIC', 'BIC'];
+    const headers = ['Model', 'χ²', 'df', 'Log likelihood', 'AIC', 'BIC'];
     const ratio = data.likelihood_ratio;
     return <div className="standalone-analysis">
       {(data.limitations || []).map((note: string) => <p key={note} className="standalone-analysis__note">{note}</p>)}
       <AnalysisTable title="Overall comparison" headers={headers} rows={[summary('Current model', data.current), summary('Comparison model', data.comparison)]} />
-      {ratio && <AnalysisTable title="Likelihood-ratio test" headers={['Reduced model', 'Δ chi-square', 'Δ df', 'p-value']} rows={[[ratio.reduced_model, fmt(ratio.chi_square), ratio.df, fmtP(ratio.p_value)]]} />}
+      {ratio && <AnalysisTable title="Likelihood-ratio test" headers={['Reduced model', 'Δχ²', 'Δ df', 'p-value']} rows={[[ratio.reduced_model, fmt(ratio.chi_square), ratio.df, fmtP(ratio.p_value)]]} />}
       {id === 'cbsem_mga_comparison' && (data.groups || []).map((group: any, index: number) => <AnalysisTable key={index} title={`Group ${String(group.group)} (${group.n_samples} cases)`} headers={headers} rows={[summary('Current model', group.current), summary('Comparison model', group.comparison)]} />)}
     </div>;
   }
@@ -171,7 +171,7 @@ export const StandaloneAnalysisResults: React.FC<{ id: string; data: any; sectio
   if (id === 'cbsem_mga' || id === 'cbsem_invariance') return <div className="standalone-analysis">
     {(data.limitations || []).map((note: string) => <p key={note} className="standalone-analysis__note">{note}</p>)}
     <AnalysisTable title={`Groups from ${data.group_column}`} headers={['Group', 'Complete cases', 'Excluded rows']} rows={(data.groups || []).map((row: any) => [String(row.group), row.n_samples, row.dropped_rows])} />
-    <AnalysisTable title="Nested model tests" headers={['Model', 'Chi-square', 'df', 'p-value', 'Δ chi-square', 'Δ df', 'Difference p-value']} rows={(data.stages || []).map((stage: any) => [stage.stage, fmt(stage.chi_square), stage.df, fmtP(stage.p_value), fmt(stage.comparison?.chi_square), stage.comparison?.df ?? '—', fmtP(stage.comparison?.p_value)])} />
+    <AnalysisTable title="Nested model tests" headers={['Model', 'χ²', 'df', 'p-value', 'Δχ²', 'Δ df', 'Difference p-value']} rows={(data.stages || []).map((stage: any) => [stage.stage, fmt(stage.chi_square), stage.df, fmtP(stage.p_value), fmt(stage.comparison?.chi_square), stage.comparison?.df ?? '—', fmtP(stage.comparison?.p_value)])} />
     {id === 'cbsem_mga' && <AnalysisTable title="Unconstrained group paths" headers={['Group', 'Source', 'Target', 'Estimate', 'Standardized', 'Std. error']} rows={(data.group_paths || []).flatMap((group: any) => group.paths.map((path: any) => [String(group.group), path.source, path.target, fmt(path.estimate), fmt(path.standardized), fmt(path.standard_error)]))} />}
   </div>;
 
@@ -252,7 +252,7 @@ export const StandaloneAnalysisResults: React.FC<{ id: string; data: any; sectio
         {construct.adequacy && <AnalysisTable title="Sampling adequacy and sphericity" headers={['Statistic', 'Value']} rows={[
           ['Overall KMO', fmt(construct.adequacy.kmo)],
           ...(construct.adequacy.indicators || []).map((row: any) => [`MSA · ${row.indicator}`, fmt(row.msa)]),
-          ['Bartlett chi-square', fmt(construct.adequacy.bartlett?.chi_square)],
+          ['Bartlett χ²', fmt(construct.adequacy.bartlett?.chi_square)],
           ['Bartlett df', fmt(construct.adequacy.bartlett?.df)],
           ['Bartlett p-value', fmtP(construct.adequacy.bartlett?.p_value)],
         ]} />}

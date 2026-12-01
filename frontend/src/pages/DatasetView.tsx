@@ -49,7 +49,7 @@ export const DatasetView: React.FC = () => {
   }, [studyDatasets, activeTab?.datasetId]);
 
   const [dataset, setDataset] = useState<ParsedDataset | null>(activeDataset);
-  const [currentView, setCurrentView] = useState<'variables' | 'data' | 'groups' | 'statistics'>('variables');
+  const [currentView, setCurrentView] = useState<'variables' | 'data' | 'groups' | 'statistics'>(activeTab?.datasetView ?? 'variables');
   const [searchFilter, setSearchFilter] = useState('');
   const [sortCol, setSortCol] = useState<number | null>(null);
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');

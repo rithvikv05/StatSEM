@@ -156,6 +156,7 @@ export interface AppTab {
   studyId?: string | null;
   modelId?: string | null;
   datasetId?: string | null;
+  datasetView?: 'groups';
   snapshotId?: string | null;
   reportId?: string | null;
   reportType?: 'permutation' | 'mga';
@@ -556,6 +557,7 @@ export const useStore = create<AppState>()(
           );
           if (existing) {
             return {
+              ...(tabInput.datasetView ? { tabs: state.tabs.map(tab => tab.id === existing.id ? { ...tab, datasetView: tabInput.datasetView } : tab) } : {}),
               activeTabId: existing.id,
               activeStudyId: tabInput.studyId,
               activeWorkspaceId: tabInput.workspaceId ?? state.activeWorkspaceId,
@@ -569,6 +571,7 @@ export const useStore = create<AppState>()(
             workspaceId: tabInput.workspaceId,
             studyId: tabInput.studyId,
             datasetId: tabInput.datasetId,
+            datasetView: tabInput.datasetView,
           };
           return {
             tabs: [...state.tabs, newTab],

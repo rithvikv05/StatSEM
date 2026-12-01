@@ -17,6 +17,7 @@ interface ResultsNavigationProps {
   activeCalculation?: string;
   analysisOnly?: boolean;
   hasBootstrap?: boolean;
+  hasHypotheses?: boolean;
   mgaAvailable?: string[];
   hasModeration?: boolean;
   analysisTitle?: string;
@@ -79,10 +80,11 @@ const RESULT_SEARCH_ALIASES: Record<string, string> = {
   collinearity_outer: 'variance inflation factor indicators',
 };
 
-function standardResultGroups({ snapshot, hasRedundancy, hasSpecificIndirect, hasModeration, moderationSections = [], hasBootstrap }: ResultAvailability) {
+function standardResultGroups({ snapshot, hasRedundancy, hasSpecificIndirect, hasModeration, moderationSections = [], hasBootstrap, hasHypotheses }: ResultAvailability) {
   return [
     { label: 'Structural relationships', items: [
       ['path_coefficients', 'Path coefficients'],
+      ...(hasHypotheses ? [['hypotheses', 'Hypotheses']] : []),
       ['total_effects', 'Total effects'],
       ['r_squared', 'R-square (R²)'],
       ['f_squared', 'f-square (f²)'],
@@ -157,6 +159,7 @@ export const ResultsNavigation: React.FC<ResultsNavigationProps> = ({
   activeCalculation,
   analysisOnly = false,
   hasBootstrap = false,
+  hasHypotheses = false,
   mgaAvailable,
   hasModeration = false,
   analysisTitle,
@@ -202,7 +205,7 @@ export const ResultsNavigation: React.FC<ResultsNavigationProps> = ({
     ? activeTab.split('__')
     : [activeTab, subViews[0]?.[0] || ''];
 
-  const standardGroups = standardResultGroups({ snapshot, hasRedundancy, hasSpecificIndirect, hasModeration, moderationSections, hasBootstrap });
+  const standardGroups = standardResultGroups({ snapshot, hasRedundancy, hasSpecificIndirect, hasModeration, moderationSections, hasBootstrap, hasHypotheses });
   const mgaDirectItems = mgaResultItems({ hasMicom, hasSpecificIndirect });
 
   // Collapse / Expand All toggle logic

@@ -1417,6 +1417,9 @@ export function initModelCanvas({ cbsem = false, family = 'PLS-SEM' } = {}) {
     });
   }
   window.hasInvalidLatentVariables = hasInvalidLatentVariables;
+  window.getDisconnectedConstructIds = () => nodes
+    .filter(node => node.isLatent !== false && !node.isText && !isLatentConnectedInModel(node))
+    .map(node => node.id);
 
   function duplicateNode(node) {
     if (!node) return;
@@ -1454,6 +1457,14 @@ export function initModelCanvas({ cbsem = false, family = 'PLS-SEM' } = {}) {
     render();
   }
   window.selectCanvasNodesByVarNames = selectCanvasNodesByVarNames;
+
+  window.selectCanvasNodeById = function(id) {
+    if (!nodes.some(node => node.id === id)) return;
+    selectedIds.clear();
+    selectedIds.add(id);
+    render();
+    window.dispatchEvent(new CustomEvent('selectionChange'));
+  };
 
   // --- Toolbar Modes ---
   const toolBtns = document.querySelectorAll('.canvas-toolbar .tb-btn');
@@ -8843,6 +8854,14 @@ export function selectCanvasNodesByVarNames(varNames) {
   if (typeof window !== 'undefined' && window.selectCanvasNodesByVarNames) {
     window.selectCanvasNodesByVarNames(varNames);
   }
+}
+
+export function selectCanvasNodeById(id) {
+  window.selectCanvasNodeById?.(id);
+}
+
+export function getDisconnectedConstructIds() {
+  return window.getDisconnectedConstructIds?.() ?? [];
 }
 
 export function getModeratingEffects() {

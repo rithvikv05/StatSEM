@@ -7,6 +7,8 @@ import type { DataGroup } from '../mga/types';
 import { getGroupRows } from '../mga/groupUtils';
 import type { ModelCalculationSettings } from './ModelCalculationModal';
 import { PlsSetupTab, DataSetupTab, CalculationTabSlider, type PlsSetupSettings, type DataSetupSettings } from './CalculationCommonTabs';
+import { CalculationPreflight } from './CalculationPreflight';
+import { inspectCalculation } from '../utils/calculation-preflight';
 
 export interface AnalysisModalProps {
   isOpen: boolean;
@@ -24,6 +26,9 @@ export interface AnalysisModalProps {
   initialSettings?: Partial<ModelCalculationSettings>;
   onComplete: (type: string, results: unknown) => void;
   onClose: () => void;
+  onConstruct?: (id: string) => void;
+  onDataset?: () => void;
+  onGroups?: () => void;
 }
 
 const titles: Record<string, string> = {
@@ -60,6 +65,9 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
   initialSettings,
   onComplete,
   onClose,
+  onConstruct,
+  onDataset,
+  onGroups,
 }) => {
   const constructs: Array<{ id: string; name: string }> = useMemo(() => {
     return (spec?.constructs || []).map(c => ({ id: c.id || c.name, name: c.name || c.id }));
@@ -147,6 +155,26 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
   const [ncaLevels, setNcaLevels] = useState(10);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState('');
+  const preflight = useMemo(() => {
+    if (!isOpen) return null;
+    const perConstruct = ['pca', 'cta'].includes(analysisType);
+    const setupOnly = analysisType.startsWith('ordinal_') || analysisType.startsWith('experimental_');
+    const inspectedSpec = analysisType === 'cta' && ctaConstruct && spec
+      ? { ...spec, constructs: spec.constructs.filter(c => c.id === ctaConstruct), paths: [] }
+      : spec;
+    return inspectCalculation(inspectedSpec, datasetHeaders, datasetRows, dataGroups, {
+      missing: perConstruct || analysisType === 'cbsem_pca' ? 'listwise' : isCbsem || structural ? cbsemMissing : dataSetup.missing_treatment,
+      selectedGroupId: isCbsem || structural || setupOnly ? undefined : dataSetup.selected_data_group_id,
+      filter: isCbsem || structural || setupOnly ? undefined : dataSetup.data_filter,
+      groupColumn: usesGroups ? groupColumn : undefined,
+      policy: setupOnly ? 'setup-only' : perConstruct ? 'by-construct' : isCbsem || structural ? 'strict' : 'pls',
+      minimum: analysisType === 'predict' ? 30 : structural || ['pca', 'cbsem_pca'].includes(analysisType) ? 3 : 2,
+      moreCasesThanIndicators: isCbsem && analysisType !== 'cbsem_pca',
+      excludeControls: isPath && !useControls,
+      ignoreSmallBlocks: analysisType === 'cta' ? 4 : undefined,
+      meanUnavailable: analysisType === 'predict',
+    });
+  }, [isOpen, spec, datasetHeaders, datasetRows, dataGroups, analysisType, ctaConstruct, isCbsem, structural, cbsemMissing, dataSetup, usesGroups, groupColumn, isPath, useControls]);
 
   const observedRanges = useMemo(() => {
     if (!isOpen || analysisType !== 'ipma') return [];
@@ -200,8 +228,21 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
   };
 
   const tabs = getTabs();
+  const issues = [...(preflight?.issues ?? [])];
+  if ((isCbsem || structural) && !datasetId && datasetHeaders.length) issues.push({ message: 'Select a saved dataset for this analysis.', action: 'data' });
+  if (usesGroups && !groupColumn) issues.push({ message: 'Choose the dataset column that defines the groups.', action: 'settings' });
+  if (comparesModels && !otherModelId) issues.push({ message: 'Choose a saved model to compare.', action: 'settings' });
+  if (analysisType.startsWith('ordinal_') && !ordinalColumns.length) issues.push({ message: 'Select at least one ordinal indicator.', action: 'settings' });
+  if (analysisType === 'predict' && !spec?.paths.length) issues.push({ message: 'Draw at least one directed path for prediction.' });
+  if (analysisType === 'predict' && (!Number.isInteger(folds) || folds < 2 || (preflight?.usable !== undefined && folds > preflight.usable) || !Number.isInteger(repetitions) || repetitions < 1)) {
+    issues.push({ message: 'Choose between two and the usable case count for folds, and at least one repetition.', action: 'settings' });
+  }
+  if (analysisType === 'ipma' && !spec?.paths.some(path => path.to === target)) issues.push({ message: 'Select a target construct with an incoming path for IPMA.', action: 'settings' });
+  if (['cta', 'pca', 'ipma'].includes(analysisType) && dataSetup.weight_column) issues.push({ message: 'Clear observation weights in Data setup. This analysis does not support them.', action: 'data' });
+  const blocked = issues.some(issue => issue.severity !== 'warning');
 
   const run = async () => {
+    if (blocked) return;
     setRunning(true);
     setError('');
     try {
@@ -733,11 +774,15 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
           )}
         </div>
 
+        {!running && <CalculationPreflight estimator={titles[analysisType] || 'Calculation'}
+          summary={preflight?.summary ?? ''} issues={issues} onConstruct={onConstruct} onGroups={onGroups}
+          onSettings={() => setActiveTab(tabs[0].id)}
+          onData={!datasetHeaders.length || ((isCbsem || structural) && !datasetId) ? onDataset : () => setActiveTab(tabs.find(tab => tab.id === 'data')?.id ?? tabs[0].id)} />}
         <div className="modal__footer">
           <button className="modal__btn-cancel" disabled={running} onClick={onClose}>
             Cancel
           </button>
-          <button className="modal__btn-create" disabled={running} onClick={() => void run()}>
+          <button className="modal__btn-create" disabled={running || blocked} onClick={() => void run()}>
             {running ? 'Running…' : 'Run calculation'}
           </button>
         </div>

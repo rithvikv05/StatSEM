@@ -13,11 +13,14 @@ import React, { useEffect, useState, useRef, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useStore, getStudyDatasets } from '../store';
 import { initModelCanvas, exportModelSpec, getModelCanvasState, loadModelCanvasState, setCanvasResults, renderModelCanvas, clearModelCanvas, resetModelStyles, setCanvasDatasetColumns, updateModeratingEffect, deleteModeratingEffect, getSelectedModeratingEffect, hasInvalidLatentVariables, getCanvasGridColors, fitToScreen } from '../utils/model-canvas';
+import { getDisconnectedConstructIds, selectCanvasNodeById } from '../utils/model-canvas';
 import { BootstrapModal } from '../components/BootstrapModal';
 import { AnalysisModal } from '../components/AnalysisModal';
 import { CalculationMenu } from '../components/CalculationMenu';
 import { ModelFitResults } from '../components/ModelFitResults';
 import { ResultsNavigation, getResultExportPages, resultCalculationLabel } from '../components/ResultsNavigation';
+import { HypothesisTestingPanel } from '../components/HypothesisTestingPanel';
+import type { Hypotheses, Hypothesis } from '../utils/hypotheses';
 import { SpecificIndirectResults } from '../components/SpecificIndirectResults';
 import { ModerationDetails, moderationSections } from '../components/ModerationDetails';
 import { RunDetails } from '../components/RunDetails';
@@ -48,70 +51,7 @@ import AppSidebar from '../components/AppSidebar';
 import '../model-canvas.css';
 import '../results.css';
 
-interface TableHeaderToggleProps {
-  label: React.ReactNode;
-  mode: 'matrix' | 'list';
-  onToggle: (mode: 'matrix' | 'list') => void;
-}
 
-const TableHeaderToggle: React.FC<TableHeaderToggleProps> = ({ label, mode, onToggle }) => (
-  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', minWidth: '120px' }}>
-    <span>{label}</span>
-    <div
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: '2px',
-        padding: '2px',
-        backgroundColor: 'var(--color-bg-base)',
-        border: '1px solid var(--color-border-subtle)',
-        borderRadius: '5px',
-        userSelect: 'none',
-      }}
-    >
-      <button
-        type="button"
-        title="Matrix View"
-        onClick={(e) => { e.stopPropagation(); onToggle('matrix'); }}
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: '2px 4px',
-          borderRadius: '3px',
-          border: 'none',
-          backgroundColor: mode === 'matrix' ? 'var(--color-accent-subtle)' : 'transparent',
-          color: mode === 'matrix' ? 'var(--color-accent)' : 'var(--color-text-tertiary)',
-          cursor: 'pointer',
-        }}
-      >
-        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth={2}>
-          <path d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z" />
-        </svg>
-      </button>
-      <button
-        type="button"
-        title="List View"
-        onClick={(e) => { e.stopPropagation(); onToggle('list'); }}
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: '2px 4px',
-          borderRadius: '3px',
-          border: 'none',
-          backgroundColor: mode === 'list' ? 'var(--color-accent-subtle)' : 'transparent',
-          color: mode === 'list' ? 'var(--color-accent)' : 'var(--color-text-tertiary)',
-          cursor: 'pointer',
-        }}
-      >
-        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth={2}>
-          <path d="M4 6h16M4 10h16M4 14h16M4 18h16" />
-        </svg>
-      </button>
-    </div>
-  </div>
-);
 
 function isModelTopologyEqual(specA: any, specB: any): boolean {
   if (!specA || !specB) return false;
@@ -211,6 +151,33 @@ const ModelEditor = () => {
   const isCbsem = family === 'CB-SEM';
   const isRegression = family === 'Regression';
   const isStandaloneFamily = family !== 'PLS-SEM';
+  const hypothesisModel = effectiveModelId || 'default';
+  const hypothesisPath = isStandaloneFamily ? undefined : activeStudy?.path;
+  const hypothesisScope = JSON.stringify([hypothesisPath, hypothesisModel]);
+  const [hypothesisState, setHypothesisState] = useState<{ scope: string; entries?: Hypotheses; error?: string }>();
+  const activeHypotheses = hypothesisState?.scope === hypothesisScope ? hypothesisState : undefined;
+  useEffect(() => {
+    if (!hypothesisPath) return;
+    let ignore = false;
+    api.loadHypotheses(hypothesisPath, hypothesisModel).then(entries => {
+      if (!ignore) setHypothesisState({ scope: hypothesisScope, entries });
+    }).catch(cause => {
+      if (!ignore) setHypothesisState({ scope: hypothesisScope, error: cause instanceof Error ? cause.message : 'Could not load hypotheses.' });
+    });
+    return () => { ignore = true; };
+  }, [hypothesisPath, hypothesisModel, hypothesisScope]);
+
+  async function saveModelHypothesis(key: string, value: Hypothesis | null) {
+    if (!hypothesisPath || !activeHypotheses?.entries) throw new Error('Open a saved model to link hypotheses.');
+    await api.saveHypothesis(hypothesisPath, hypothesisModel, key, value);
+    setHypothesisState(previous => {
+      if (previous?.scope !== hypothesisScope) return previous;
+      const entries = { ...previous.entries };
+      if (value) entries[key] = value;
+      else delete entries[key];
+      return { scope: hypothesisScope, entries };
+    });
+  }
   const isStructured = Boolean(familyAnalyses[family]);
   const isCanvasLoadingRef = useRef(true);
   const suppressStaleCheckRef = useRef(true);
@@ -548,18 +515,9 @@ const ModelEditor = () => {
   const [plsResults, setPlsResults] = useState<any>(null);
   const plsResultsRef = useRef<any>(null);
   const [activeResultTab, setActiveResultTab] = useState<string>(() => currentTab?.resultSection || 'path_coefficients');
-  const [tableModes, setTableModes] = useState<Record<string, 'matrix' | 'list'>>({
-    path_coefficients: 'matrix',
-    total_indirect_effects: 'matrix',
-    total_effects: 'matrix',
-    outer_loadings: 'matrix',
-    outer_weights: 'matrix',
-    f_squared: 'matrix',
-    htmt: 'matrix',
-    fornell_larcker: 'matrix',
-  });
+  const [tableModes, setTableModes] = useState<Record<string, 'matrix' | 'list'>>({});
 
-  const getTableMode = (key: string): 'matrix' | 'list' => tableModes[key] || 'matrix';
+  const getTableMode = (key: string): 'matrix' | 'list' => tableModes[key] || 'list';
   const setTableMode = (key: string, mode: 'matrix' | 'list') => {
     setTableModes(prev => ({ ...prev, [key]: mode }));
   };
@@ -1328,7 +1286,11 @@ const ModelEditor = () => {
       }
       const spec = analysisId ? (savedAnalysis?.spec || exportModelSpec()) : (lastCalculatedModel?.spec || exportModelSpec());
       const layout = analysisId ? (savedAnalysis?.diagram_layout || getModelCanvasState()) : (lastCalculatedModel?.layout || getModelCanvasState());
-      const snapshotResults = analysisId ? { _statsemAnalysisSnapshot: { id: analysisId, data: savedAnalysis?.results } } : plsResults;
+      const snapshotHypotheses = !analysisId && !plsResults?.is_mga && hypothesisPath
+        ? await api.loadHypotheses(hypothesisPath, hypothesisModel)
+        : null;
+      const snapshotResults = analysisId ? { _statsemAnalysisSnapshot: { id: analysisId, data: savedAnalysis?.results } }
+        : { ...plsResults, ...(snapshotHypotheses ? { _statsemHypotheses: snapshotHypotheses } : {}) };
       const res = await api.saveSnapshot({
         projectPath: targetStudy.path,
         name: snapshotName.trim() || `Snapshot ${new Date().toLocaleDateString()}`,
@@ -1882,6 +1844,8 @@ const ModelEditor = () => {
         };
       case 'bootstrap_loadings':
         return { title: 'Outer loadings', badge: 'Bootstrap inference' };
+      case 'hypotheses':
+        return { title: 'Hypotheses', badge: 'Structural relationships' };
       case 'discriminant_htmt':
         return { title: 'HTMT', badge: 'Discriminant validity' };
       case 'discriminant_fornell':
@@ -2109,6 +2073,7 @@ const ModelEditor = () => {
       const groups = moderationSections(plsResults?.moderation, plsResults);
       const pages = getResultExportPages({
         snapshot: false,
+        hasHypotheses: !!Object.keys(activeHypotheses?.entries ?? {}).length,
         hasRunDetails: hasRunDetails(plsResults),
         hasRedundancy: !!plsResults?.convergent_validity_redundancy,
         hasBootstrap: !!(plsResults?.bootstrap || plsResults?.significance),
@@ -2177,6 +2142,10 @@ const ModelEditor = () => {
               report={plsResults.mga_report}
               activeTab={activeResultTab}
             />
+          ) : currentTabId === 'hypotheses' ? (
+            <HypothesisTestingPanel key={hypothesisScope} results={plsResults} model={lastCalculatedModel?.layout}
+              hypotheses={activeHypotheses?.entries} onSave={!forExport && hypothesisPath ? saveModelHypothesis : undefined}
+              available={!!activeHypotheses?.entries} loadError={!forExport ? activeHypotheses?.error : undefined} />
           ) : currentTabId.startsWith('moderation') && plsResults?.moderation ? (
             <ModerationDetails data={plsResults.moderation} results={plsResults} section={currentTabId.split('::')[1] ?? '0'} />
           ) : currentTabId === 'specific_indirect_effects' && (plsResults || analysisResultsMap.mediation || analysisLoading.mediation || analysisErrors.mediation) ? (
@@ -2199,11 +2168,7 @@ const ModelEditor = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Source \ Target"
-                        mode={getTableMode('path_coefficients')}
-                        onToggle={(m) => setTableMode('path_coefficients', m)}
-                      />
+                      Source / Target
                     </th>
                     {targetConstructs.map(c => (
                       <th key={c}>{getConstructName(c)}</th>
@@ -2236,11 +2201,7 @@ const ModelEditor = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Predictor (From)"
-                        mode={getTableMode('path_coefficients')}
-                        onToggle={(m) => setTableMode('path_coefficients', m)}
-                      />
+                      Predictor (From)
                     </th>
                     <th>Target (To)</th>
                     <th>Path Coefficient (β)</th>
@@ -2279,11 +2240,7 @@ const ModelEditor = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Source \ Target"
-                        mode={getTableMode('total_indirect_effects')}
-                        onToggle={(m) => setTableMode('total_indirect_effects', m)}
-                      />
+                      Source / Target
                     </th>
                     {targetConstructs.map(c => (
                       <th key={c}>{getConstructName(c)}</th>
@@ -2317,11 +2274,7 @@ const ModelEditor = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Source (From)"
-                        mode={getTableMode('total_indirect_effects')}
-                        onToggle={(m) => setTableMode('total_indirect_effects', m)}
-                      />
+                      Source (From)
                     </th>
                     <th>Target (To)</th>
                     <th>Indirect Effect</th>
@@ -2350,11 +2303,7 @@ const ModelEditor = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Source \ Target"
-                        mode={getTableMode('total_effects')}
-                        onToggle={(m) => setTableMode('total_effects', m)}
-                      />
+                      Source / Target
                     </th>
                     {targetConstructs.map(c => (
                       <th key={c}>{getConstructName(c)}</th>
@@ -2388,11 +2337,7 @@ const ModelEditor = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Source (From)"
-                        mode={getTableMode('total_effects')}
-                        onToggle={(m) => setTableMode('total_effects', m)}
-                      />
+                      Source (From)
                     </th>
                     <th>Target (To)</th>
                     <th>Direct Effect</th>
@@ -2425,11 +2370,7 @@ const ModelEditor = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Indicator \ Construct"
-                        mode={getTableMode('outer_loadings')}
-                        onToggle={(m) => setTableMode('outer_loadings', m)}
-                      />
+                      Indicator / Construct
                     </th>
                     {resultConstructs.map(c => (
                       <th key={c}>{getConstructName(c)}</th>
@@ -2462,11 +2403,7 @@ const ModelEditor = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Construct"
-                        mode={getTableMode('outer_loadings')}
-                        onToggle={(m) => setTableMode('outer_loadings', m)}
-                      />
+                      Construct
                     </th>
                     <th>Indicator</th>
                     <th>Outer Loading (λ)</th>
@@ -2518,11 +2455,7 @@ const ModelEditor = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Indicator \ Construct"
-                        mode={getTableMode('outer_weights')}
-                        onToggle={(m) => setTableMode('outer_weights', m)}
-                      />
+                      Indicator / Construct
                     </th>
                     {resultConstructs.map(c => (
                       <th key={c}>{getConstructName(c)}</th>
@@ -2553,11 +2486,7 @@ const ModelEditor = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Construct"
-                        mode={getTableMode('outer_weights')}
-                        onToggle={(m) => setTableMode('outer_weights', m)}
-                      />
+                      Construct
                     </th>
                     <th>Indicator</th>
                     <th>Outer Weight (w)</th>
@@ -2640,11 +2569,7 @@ const ModelEditor = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Predictor \ Target"
-                        mode={getTableMode('f_squared')}
-                        onToggle={(m) => setTableMode('f_squared', m)}
-                      />
+                      Predictor / Target
                     </th>
                     {targetConstructs.map(c => (
                       <th key={c}>{getConstructName(c)}</th>
@@ -2679,11 +2604,7 @@ const ModelEditor = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Predictor (From)"
-                        mode={getTableMode('f_squared')}
-                        onToggle={(m) => setTableMode('f_squared', m)}
-                      />
+                      Predictor (From)
                     </th>
                     <th>Target (To)</th>
                     <th>f² Value</th>
@@ -2777,18 +2698,13 @@ const ModelEditor = () => {
             </table>
           ) : ['discriminant', 'discriminant_htmt', 'discriminant_fornell'].includes(currentTabId) ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '28px' }}>
-              {currentTabId !== 'discriminant_fornell' && <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 'var(--radius-md, 8px)', overflow: 'hidden' }}>
-                <div className="results-table-section-title">Heterotrait--Monotrait Ratio (HTMT)</div>
+              {currentTabId !== 'discriminant_fornell' && <div style={{ overflowX: 'auto' }}>
                 {getTableMode('htmt') === 'matrix' ? (
                   <table className="scientific-table">
                     <thead>
                       <tr>
                         <th>
-                          <TableHeaderToggle
-                            label="Construct"
-                            mode={getTableMode('htmt')}
-                            onToggle={(m) => setTableMode('htmt', m)}
-                          />
+                          Construct
                         </th>
                         {measurementConstructs.map(c => <th key={c}>{getConstructName(c)}</th>)}
                       </tr>
@@ -2825,11 +2741,7 @@ const ModelEditor = () => {
                     <thead>
                       <tr>
                         <th>
-                          <TableHeaderToggle
-                            label="Construct 1"
-                            mode={getTableMode('htmt')}
-                            onToggle={(m) => setTableMode('htmt', m)}
-                          />
+                          Construct 1
                         </th>
                         <th>Construct 2</th>
                         <th>HTMT Ratio</th>
@@ -2883,12 +2795,11 @@ const ModelEditor = () => {
                 )}
               </div>}
 
-              {currentTabId === 'discriminant_fornell' && <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 'var(--radius-md, 8px)', overflow: 'hidden' }}>
-                <div className="results-table-section-title">Fornell--Larcker Criterion</div>
+              {currentTabId === 'discriminant_fornell' && <div style={{ overflowX: 'auto' }}>
                 {getTableMode('fornell_larcker') === 'matrix' ? <table className="scientific-table">
                   <thead>
                     <tr>
-                      <th><TableHeaderToggle label="Construct" mode={getTableMode('fornell_larcker')} onToggle={(m) => setTableMode('fornell_larcker', m)} /></th>
+                      <th>Construct</th>
                       {measurementConstructs.map(c => <th key={c}>{getConstructName(c)}</th>)}
                     </tr>
                   </thead>
@@ -2917,7 +2828,7 @@ const ModelEditor = () => {
                     ))}
                   </tbody>
                 </table> : <table className="scientific-table">
-                  <thead><tr><th><TableHeaderToggle label="Construct 1" mode={getTableMode('fornell_larcker')} onToggle={(m) => setTableMode('fornell_larcker', m)} /></th><th>Construct 2</th><th>Correlation</th></tr></thead>
+                  <thead><tr><th>Construct 1</th><th>Construct 2</th><th>Correlation</th></tr></thead>
                   <tbody>{measurementConstructs.flatMap((c1, index) => measurementConstructs.slice(index + 1).map(c2 => {
                     const value = plsResults.reliability_and_validity?.fornell_larcker?.[c1]?.[c2] ?? plsResults.reliability_and_validity?.fornell_larcker?.[c2]?.[c1];
                     return <tr key={`${c1}-${c2}`}><td>{getConstructName(c1)}</td><td>{getConstructName(c2)}</td><td>{fmt(value)}</td></tr>;
@@ -3069,9 +2980,34 @@ const ModelEditor = () => {
             <ModelFitResults results={plsResults} />
           ) : null}
         </div>
+        {!forExport && !plsResults?.is_mga && ({'path_coefficients':'path_coefficients','total_indirect_effects':'total_indirect_effects','total_effects':'total_effects','outer_loadings':'outer_loadings','outer_weights':'outer_weights','f_squared':'f_squared','discriminant_htmt':'htmt','discriminant':'htmt','discriminant_fornell':'fornell_larcker','htmt':'htmt','fornell_larcker':'fornell_larcker'} as Record<string,string>)[currentTabId] && (() => {
+          const key = ({'path_coefficients':'path_coefficients','total_indirect_effects':'total_indirect_effects','total_effects':'total_effects','outer_loadings':'outer_loadings','outer_weights':'outer_weights','f_squared':'f_squared','discriminant_htmt':'htmt','discriminant':'htmt','discriminant_fornell':'fornell_larcker','htmt':'htmt','fornell_larcker':'fornell_larcker' } as Record<string,string>)[currentTabId];
+          return <div className="results-table-view-switch" role="group" aria-label="Table view">
+            <button type="button" aria-pressed={getTableMode(key) === 'matrix'} onClick={() => setTableMode(key, 'matrix')}>Matrix</button>
+            <button type="button" aria-pressed={getTableMode(key) === 'list'} onClick={() => setTableMode(key, 'list')}>List</button>
+          </div>;
+        })()}
       </div>
     );
   }
+
+  const showDatasetForPreflight = () => {
+    switchView('model');
+    setIsVarSearchOpen(false);
+    setIsDatasetMenuOpen(Boolean(activeDataset));
+    requestAnimationFrame(() => (datasetButtonRef.current ?? document.querySelector<HTMLElement>('.dataset-picker-intro'))?.focus());
+  };
+
+  const showConstructForPreflight = (id: string) => {
+    switchView('model');
+    requestAnimationFrame(() => selectCanvasNodeById(id));
+  };
+
+  const showGroupsForPreflight = () => {
+    if (!activeDataset || !effectiveStudyId) return;
+    openTab({ type: 'dataset', title: activeDataset.filename, datasetId: activeDataset.id,
+      studyId: effectiveStudyId, workspaceId: activeWorkspaceId, datasetView: 'groups' });
+  };
 
   return (
     <div className="app-body" style={{ width: '100%', height: '100%', overflow: 'hidden' }}>
@@ -3436,7 +3372,7 @@ const ModelEditor = () => {
             </div>
 
             <div className="dataset-picker-content">
-              <div className="dataset-picker-intro">
+              <div className="dataset-picker-intro" tabIndex={-1}>
                 Select a dataset for this model to populate indicators:
               </div>
 
@@ -3868,6 +3804,7 @@ const ModelEditor = () => {
         }}
         hasRedundancy={!!plsResults?.convergent_validity_redundancy}
         hasRunDetails={activeResultTab.startsWith('analysis_') ? !!analysisResultsMap[activeCalculation] : hasRunDetails(plsResults)}
+        hasHypotheses={!!plsResults && !isStandaloneFamily}
         hasSpecificIndirect={plsResults?.is_mga ? !!(plsResults?.mga_report?.specificIndirectEffects?.length) : !!(plsResults?.effects_decomposition?.specific_indirect?.length || plsResults?.structural?.specific_indirect?.length || availableAnalyses.includes('mediation') || analysisResultsMap.mediation)}
         isMga={!!plsResults?.is_mga && !activeResultTab.startsWith('analysis_')}
         hasMicom={plsResults?.is_mga && plsResults?.mga_type === 'permutation'}
@@ -3972,11 +3909,15 @@ const ModelEditor = () => {
   {modelSettingsOpen && <ModelCalculationModal
     isOpen={modelSettingsOpen}
     consistent={modelSettingsConsistent}
+    disconnectedConstructs={getDisconnectedConstructIds()}
     initialSettings={plsResults?.settings}
     spec={exportModelSpec()}
     dataGroups={activeDataset?.dataGroups || []}
     datasetHeaders={activeDataset?.variables?.map(v => v.name)}
     datasetRows={activeDataset?.rows}
+    onConstruct={id => { setModelSettingsOpen(false); showConstructForPreflight(id); }}
+    onDataset={() => { setModelSettingsOpen(false); showDatasetForPreflight(); }}
+    onGroups={() => { setModelSettingsOpen(false); showGroupsForPreflight(); }}
     onClose={() => setModelSettingsOpen(false)}
     onRun={(settings) => { setModelSettingsOpen(false); void handleCalculate(modelSettingsConsistent, settings); }}
   />}
@@ -3993,6 +3934,9 @@ const ModelEditor = () => {
     datasetHeaders={activeDataset?.variables?.map(v => v.name)}
     datasetRows={activeDataset?.rows}
     datasetName={activeDataset?.filename}
+    onConstruct={id => { setIsBootstrapModalOpen(false); showConstructForPreflight(id); }}
+    onDataset={() => { setIsBootstrapModalOpen(false); showDatasetForPreflight(); }}
+    onGroups={() => { setIsBootstrapModalOpen(false); showGroupsForPreflight(); }}
     onComplete={(results) => {
       setIsBootstrapModalOpen(false);
       setPlsResults(results);
@@ -4045,6 +3989,9 @@ const ModelEditor = () => {
     dataGroups={activeDataset?.dataGroups || []}
     datasetHeaders={activeDataset?.variables?.map(v => v.name)}
     datasetRows={activeDataset?.rows}
+    onConstruct={id => { setIsAnalysisModalOpen(false); showConstructForPreflight(id); }}
+    onDataset={() => { setIsAnalysisModalOpen(false); showDatasetForPreflight(); }}
+    onGroups={() => { setIsAnalysisModalOpen(false); showGroupsForPreflight(); }}
     onComplete={(type, results) => {
       setIsAnalysisModalOpen(false);
       setAnalysisResultsMap(previous => ({ ...previous, [type]: results }));

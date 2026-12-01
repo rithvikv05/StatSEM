@@ -65,70 +65,7 @@ function SnapshotConnectionStroke({ d, color = 'var(--canvas-edge-stroke, #64748
   </g>;
 }
 
-interface TableHeaderToggleProps {
-  label: React.ReactNode;
-  mode: 'matrix' | 'list';
-  onToggle: (mode: 'matrix' | 'list') => void;
-}
 
-const TableHeaderToggle: React.FC<TableHeaderToggleProps> = ({ label, mode, onToggle }) => (
-  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', minWidth: '120px' }}>
-    <span>{label}</span>
-    <div
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: '2px',
-        padding: '2px',
-        backgroundColor: 'var(--color-bg-base)',
-        border: '1px solid var(--color-border-subtle)',
-        borderRadius: '5px',
-        userSelect: 'none',
-      }}
-    >
-      <button
-        type="button"
-        title="Matrix View"
-        onClick={(e) => { e.stopPropagation(); onToggle('matrix'); }}
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: '2px 4px',
-          borderRadius: '3px',
-          border: 'none',
-          backgroundColor: mode === 'matrix' ? 'var(--color-accent-subtle)' : 'transparent',
-          color: mode === 'matrix' ? 'var(--color-accent)' : 'var(--color-text-tertiary)',
-          cursor: 'pointer',
-        }}
-      >
-        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth={2}>
-          <path d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z" />
-        </svg>
-      </button>
-      <button
-        type="button"
-        title="List View"
-        onClick={(e) => { e.stopPropagation(); onToggle('list'); }}
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: '2px 4px',
-          borderRadius: '3px',
-          border: 'none',
-          backgroundColor: mode === 'list' ? 'var(--color-accent-subtle)' : 'transparent',
-          color: mode === 'list' ? 'var(--color-accent)' : 'var(--color-text-tertiary)',
-          cursor: 'pointer',
-        }}
-      >
-        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth={2}>
-          <path d="M4 6h16M4 10h16M4 14h16M4 18h16" />
-        </svg>
-      </button>
-    </div>
-  </div>
-);
 
 export const SnapshotView: React.FC = () => {
   const { tabs, activeTabId, studies, workspaces, models, addModel, openTab, settings, theme } = useStore();
@@ -144,18 +81,9 @@ export const SnapshotView: React.FC = () => {
 
   const [currentView, setCurrentView] = useState<'results' | 'diagram'>('diagram');
   const [activeResultTab, setActiveResultTab] = useState<string>('path_coefficients');
-  const [tableModes, setTableModes] = useState<Record<string, 'matrix' | 'list'>>({
-    path_coefficients: 'matrix',
-    total_indirect_effects: 'matrix',
-    total_effects: 'matrix',
-    outer_loadings: 'matrix',
-    outer_weights: 'matrix',
-    f_squared: 'matrix',
-    htmt: 'matrix',
-    fornell_larcker: 'matrix',
-  });
+  const [tableModes, setTableModes] = useState<Record<string, 'matrix' | 'list'>>({});
 
-  const getTableMode = (key: string): 'matrix' | 'list' => tableModes[key] || 'matrix';
+  const getTableMode = (key: string): 'matrix' | 'list' => tableModes[key] || 'list';
   const setTableMode = (key: string, mode: 'matrix' | 'list') => {
     setTableModes(prev => ({ ...prev, [key]: mode }));
   };
@@ -249,6 +177,8 @@ export const SnapshotView: React.FC = () => {
 
   const [mgaCanvasMode, setMgaCanvasMode] = useState<'group_a' | 'group_b' | 'difference'>('group_a');
   const rawResults = snapshot?.results;
+  const snapshotHypotheses = rawResults?._statsemHypotheses;
+  const hasHypotheses = !!Object.keys(snapshotHypotheses ?? {}).length;
   const analysisSnapshot = rawResults?._statsemAnalysisSnapshot;
   useEffect(() => {
     if (analysisSnapshot?.id) setActiveResultTab(`analysis_${analysisSnapshot.id}`);
@@ -788,6 +718,8 @@ export const SnapshotView: React.FC = () => {
         };
       case 'specific_indirect_effects':
         return { title: 'Specific indirect effects', badge: 'Indirect' };
+      case 'hypotheses':
+        return { title: 'Hypotheses', badge: 'Structural relationships' };
       case 'moderation':
         return { title: 'Moderation effects', badge: '' };
       case 'bootstrap_paths':
@@ -1645,6 +1577,7 @@ export const SnapshotView: React.FC = () => {
       const groups = moderationSections(results?.moderation, results);
       const pages = getResultExportPages({
         snapshot: true,
+        hasHypotheses,
         hasRunDetails: hasRunDetails(results),
         hasRedundancy: !!results?.convergent_validity_redundancy,
         hasBootstrap: !!(results?.bootstrap || results?.significance),
@@ -1712,7 +1645,8 @@ export const SnapshotView: React.FC = () => {
           ) : currentTabId === 'hypotheses' ? (
             <HypothesisTestingPanel
               results={results}
-              model={snapshot?.model_state || snapshot?.model}
+              model={layout}
+              hypotheses={snapshotHypotheses}
             />
           ) : currentTabId.startsWith('moderation') && results?.moderation ? (
             <ModerationDetails data={results.moderation} results={results} section={currentTabId.split('::')[1] ?? '0'} />
@@ -1728,11 +1662,7 @@ export const SnapshotView: React.FC = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Source \ Target"
-                        mode={getTableMode('path_coefficients')}
-                        onToggle={(m) => setTableMode('path_coefficients', m)}
-                      />
+                      Source / Target
                     </th>
                     {resultConstructs.map(c => (
                       <th key={c}>{getConstructName(c)}</th>
@@ -1768,11 +1698,7 @@ export const SnapshotView: React.FC = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Predictor (From)"
-                        mode={getTableMode('path_coefficients')}
-                        onToggle={(m) => setTableMode('path_coefficients', m)}
-                      />
+                      Predictor (From)
                     </th>
                     <th>Target (To)</th>
                     <th>Path Coefficient (β)</th>
@@ -1817,11 +1743,7 @@ export const SnapshotView: React.FC = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Source \ Target"
-                        mode={getTableMode('total_indirect_effects')}
-                        onToggle={(m) => setTableMode('total_indirect_effects', m)}
-                      />
+                      Source / Target
                     </th>
                     {resultConstructs.map(c => (
                       <th key={c}>{getConstructName(c)}</th>
@@ -1858,11 +1780,7 @@ export const SnapshotView: React.FC = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Source (From)"
-                        mode={getTableMode('total_indirect_effects')}
-                        onToggle={(m) => setTableMode('total_indirect_effects', m)}
-                      />
+                      Source (From)
                     </th>
                     <th>Target (To)</th>
                     <th>Indirect Effect</th>
@@ -1897,11 +1815,7 @@ export const SnapshotView: React.FC = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Source \ Target"
-                        mode={getTableMode('total_effects')}
-                        onToggle={(m) => setTableMode('total_effects', m)}
-                      />
+                      Source / Target
                     </th>
                     {resultConstructs.map(c => (
                       <th key={c}>{getConstructName(c)}</th>
@@ -1939,11 +1853,7 @@ export const SnapshotView: React.FC = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Source (From)"
-                        mode={getTableMode('total_effects')}
-                        onToggle={(m) => setTableMode('total_effects', m)}
-                      />
+                      Source (From)
                     </th>
                     <th>Target (To)</th>
                     <th>Direct Effect</th>
@@ -1982,11 +1892,7 @@ export const SnapshotView: React.FC = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Indicator \ Construct"
-                        mode={getTableMode('outer_loadings')}
-                        onToggle={(m) => setTableMode('outer_loadings', m)}
-                      />
+                      Indicator / Construct
                     </th>
                     {resultConstructs.map(c => (
                       <th key={c}>{getConstructName(c)}</th>
@@ -2019,11 +1925,7 @@ export const SnapshotView: React.FC = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Construct"
-                        mode={getTableMode('outer_loadings')}
-                        onToggle={(m) => setTableMode('outer_loadings', m)}
-                      />
+                      Construct
                     </th>
                     <th>Indicator</th>
                     <th>Outer Loading (λ)</th>
@@ -2075,11 +1977,7 @@ export const SnapshotView: React.FC = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Indicator \ Construct"
-                        mode={getTableMode('outer_weights')}
-                        onToggle={(m) => setTableMode('outer_weights', m)}
-                      />
+                      Indicator / Construct
                     </th>
                     {resultConstructs.map(c => (
                       <th key={c}>{getConstructName(c)}</th>
@@ -2110,11 +2008,7 @@ export const SnapshotView: React.FC = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Construct"
-                        mode={getTableMode('outer_weights')}
-                        onToggle={(m) => setTableMode('outer_weights', m)}
-                      />
+                      Construct
                     </th>
                     <th>Indicator</th>
                     <th>Outer Weight (w)</th>
@@ -2196,11 +2090,7 @@ export const SnapshotView: React.FC = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Construct"
-                        mode={getTableMode('htmt')}
-                        onToggle={(m) => setTableMode('htmt', m)}
-                      />
+                      Construct
                     </th>
                     {resultConstructs.map(c => (
                       <th key={c}>{getConstructName(c)}</th>
@@ -2234,11 +2124,7 @@ export const SnapshotView: React.FC = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Construct 1"
-                        mode={getTableMode('htmt')}
-                        onToggle={(m) => setTableMode('htmt', m)}
-                      />
+                      Construct 1
                     </th>
                     <th>Construct 2</th>
                     <th>HTMT Ratio</th>
@@ -2293,7 +2179,7 @@ export const SnapshotView: React.FC = () => {
             getTableMode('fornell_larcker') === 'matrix' ? <table className="scientific-table">
               <thead>
                 <tr>
-                  <th><TableHeaderToggle label="Construct" mode={getTableMode('fornell_larcker')} onToggle={(m) => setTableMode('fornell_larcker', m)} /></th>
+                  <th>Construct</th>
                   {resultConstructs.map(c => (
                     <th key={c}>{getConstructName(c)}</th>
                   ))}
@@ -2311,7 +2197,7 @@ export const SnapshotView: React.FC = () => {
                 ))}
               </tbody>
             </table> : <table className="scientific-table">
-              <thead><tr><th><TableHeaderToggle label="Construct 1" mode={getTableMode('fornell_larcker')} onToggle={(m) => setTableMode('fornell_larcker', m)} /></th><th>Construct 2</th><th>Correlation</th></tr></thead>
+              <thead><tr><th>Construct 1</th><th>Construct 2</th><th>Correlation</th></tr></thead>
               <tbody>{resultConstructs.flatMap((c1, index) => resultConstructs.slice(index + 1).map(c2 => {
                 const value = results?.reliability_and_validity?.fornell_larcker?.[c1]?.[c2] ?? results?.reliability_and_validity?.fornell_larcker?.[c2]?.[c1];
                 return <tr key={`${c1}-${c2}`}><td>{getConstructName(c1)}</td><td>{getConstructName(c2)}</td><td>{fmt(value)}</td></tr>;
@@ -2323,11 +2209,7 @@ export const SnapshotView: React.FC = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Predictor \ Target"
-                        mode={getTableMode('f_squared')}
-                        onToggle={(m) => setTableMode('f_squared', m)}
-                      />
+                      Predictor / Target
                     </th>
                     {resultConstructs.map(c => (
                       <th key={c}>{getConstructName(c)}</th>
@@ -2365,11 +2247,7 @@ export const SnapshotView: React.FC = () => {
                 <thead>
                   <tr>
                     <th>
-                      <TableHeaderToggle
-                        label="Predictor (From)"
-                        mode={getTableMode('f_squared')}
-                        onToggle={(m) => setTableMode('f_squared', m)}
-                      />
+                      Predictor (From)
                     </th>
                     <th>Target (To)</th>
                     <th>f² Value</th>
@@ -2522,6 +2400,13 @@ export const SnapshotView: React.FC = () => {
             <ModelFitResults results={results} />
           ) : null}
         </div>
+        {!forExport && !results?.is_mga && ({'path_coefficients':'path_coefficients','total_indirect_effects':'total_indirect_effects','total_effects':'total_effects','outer_loadings':'outer_loadings','outer_weights':'outer_weights','f_squared':'f_squared','discriminant_htmt':'htmt','discriminant':'htmt','discriminant_fornell':'fornell_larcker','htmt':'htmt','fornell_larcker':'fornell_larcker'} as Record<string,string>)[currentTabId] && (() => {
+          const key = ({'path_coefficients':'path_coefficients','total_indirect_effects':'total_indirect_effects','total_effects':'total_effects','outer_loadings':'outer_loadings','outer_weights':'outer_weights','f_squared':'f_squared','discriminant_htmt':'htmt','discriminant':'htmt','discriminant_fornell':'fornell_larcker','htmt':'htmt','fornell_larcker':'fornell_larcker' } as Record<string,string>)[currentTabId];
+          return <div className="results-table-view-switch" role="group" aria-label="Table view">
+            <button type="button" aria-pressed={getTableMode(key) === 'matrix'} onClick={() => setTableMode(key, 'matrix')}>Matrix</button>
+            <button type="button" aria-pressed={getTableMode(key) === 'list'} onClick={() => setTableMode(key, 'list')}>List</button>
+          </div>;
+        })()}
       </div>
     );
   }
@@ -2639,6 +2524,7 @@ export const SnapshotView: React.FC = () => {
                 onSelect={setActiveResultTab}
                 hasRedundancy={!!results?.convergent_validity_redundancy}
                 hasBootstrap={!!(results?.significance || results?.bootstrap)}
+                hasHypotheses={hasHypotheses}
                 hasRunDetails={analysisSnapshot ? true : hasRunDetails(results)}
                 hasSpecificIndirect={results?.is_mga ? !!(results?.mga_report?.specificIndirectEffects?.length) : !!(results?.effects_decomposition?.specific_indirect?.length || results?.structural?.specific_indirect?.length)}
                 isMga={!!results?.is_mga}

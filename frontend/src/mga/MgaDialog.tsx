@@ -231,6 +231,8 @@ export const MgaDialog: React.FC<MgaDialogProps> = ({
             ? 'casewise'
             : dataSettings.missing_treatment === 'pairwise'
             ? 'pairwise'
+            : dataSettings.missing_treatment === 'none'
+            ? 'none'
             : 'mean',
           consistent,
         },

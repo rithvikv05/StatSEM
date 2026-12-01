@@ -1,0 +1,23 @@
+# Regression, Path Analysis and GSCA
+
+In a study, the Create Model dialog has five choices: PLS-SEM, CB-SEM, GSCA, Regression and Path Analysis.
+
+| Model | Canvas and setup | Calculations and output |
+| --- | --- | --- |
+| Regression | Drop dataset columns onto the canvas, connect predictors to a single outcome, and configure the intercept. Logistic regression uses a binary 0/1 outcome. | SVD-based OLS with t tests, confidence intervals, model F and R², VIF, fitted values and residuals. Binomial maximum likelihood with Wald tests, odds ratios and confidence intervals, likelihood metrics and fitted probabilities. Linear regression bootstrap and optional F4 Gaussian copula terms. CE-FDH and CR-FDH with bottleneck tables and optional seeded permutation tests. |
+| Path Analysis | Build a recursive model from observed variables or equal-weight averages. Optionally center or standardize the scores. Mark control variables and connect them to the equations they should adjust. Connect a moderator to a path, or add a quadratic or copula term. For an empty model, use one of four editable mediation or moderation templates. | OLS per outcome with coefficient inference, R², direct and total indirect effects, and conditional slopes. For models with interactions or quadratics, the linear effect decomposition is evaluated at zero on the selected scale. The bootstrap refits each equation and estimates intervals for coefficients, total indirect effects and conditional indirect effects. Moderator probe levels are fixed on the raw scale across replicates. |
+| GSCA | Create reflective blocks and connect components. Choose equal or individual starting weights. Add moderation, quadratic or copula terms as needed. | Joint alternating least squares for component weights, loadings and structural paths. Reports FIT, AFIT, FITm, FITs, R² and effect decomposition. Nonlinear and copula models generate terms from stage-one scores and re-estimate the augmented GSCA model in stage two. Bootstrap refits both stages and aligns component signs. Save component scores as a derived dataset to build higher-order components using the lower-order scores as indicators. |
+
+All three families accept complete numeric observations or explicitly use listwise deletion. Bootstrap defaults to 500 resamples and offers seeded percentile and bias-corrected 95% intervals. If fewer than 90% of fits succeed, the report shows failures and omits interval estimates. Stored results include the model, dataset, settings and diagram.
+
+## GSCA fit and validation
+
+The archived optimized GSCA trace builds the target matrix from observed indicators and all component scores. StatSEM minimizes the measurement and endogenous structural residuals, then includes each unit-variance exogenous component’s constant residual contribution in FIT and FITs. FIT for modeled equations is reported separately. AFIT uses the archived adjustment based on the number of indicator cells and nonzero weights, loadings and paths.
+
+The Organizational Identification fixture contains the correlation matrix of the 305 complete sample cases. An independent SciPy constrained optimizer gave the modeled-equation residual objective 10.613625853675362. Tests compare the objective and the three sign-aligned paths. The reference dataset and algorithm are described in the [SmartPLS sample documentation](https://www.smartpls.com/documentation/sample-projects/organizational-identification-variations-gsca/) and [Hwang and Takane](https://www.cambridge.org/core/journals/psychometrika/article/abs/generalized-structured-component-analysis/F5570CBDEC4E547E4BA7332BCAF687EA).
+
+Regression tests use closed-form OLS and grouped-binomial results. Path tests use a deterministic moderation and mediation model and check control inclusion and bootstrap inference. The downloaded Process Model 1 was also compared against centered R regressions via the StatSEM HTTP and persistence workflow.
+
+## Scope
+
+These workflows cover the three requested model families and the nine calculation entries shown in their menus. Full report parity with SmartPLS or the PROCESS macro remains open. Copulas use the F4 empirical normal-score transform for nonbinary predictors in linear regression, Path Analysis and GSCA. Binary-dependent logistic regression uses its own likelihood. The four editable path templates cover common mediation and moderation patterns. Conditional indirect effects probe one moderator at a time. Higher-order GSCA uses two separately saved models and a derived score dataset, so its second-stage bootstrap conditions on the saved lower-order scores. Rank and convergence checks reject unsupported or ill-conditioned fits explicitly.

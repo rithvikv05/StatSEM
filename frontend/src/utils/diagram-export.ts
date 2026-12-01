@@ -32,7 +32,7 @@ export function prepareDiagramSvg(source: SVGSVGElement, options: DiagramExportO
     const isHitPath = strokeVal.includes('0.001') || strokeVal.includes('0.01') || (parseFloat(strokeW) >= 16 && strokeVal.includes('rgba('));
 
     const isEdge = !!original.closest('#edges-layer, [data-export-edge]') && !original.closest('.edge-result-badge, [data-export-badge]');
-    const isMarker = !!original.closest('marker');
+    const isMarker = !!original.closest('marker, [data-connection-head]');
     for (const property of STYLE_PROPERTIES) {
       let value = style.getPropertyValue(property);
       if (!value) continue;

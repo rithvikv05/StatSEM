@@ -96,13 +96,16 @@ impl Context {
             settings["missing_treatment"] = json!("mean");
             let result =
                 pipeline::run_without_fit(self.columns.clone(), round, spec.clone(), settings)?;
+            if result["converged"] == false || result["results_pls_original"]["converged"] == false {
+                return Err(format!("Blindfolding model did not converge in omission round {}", d + 1));
+            }
             for j in 0..k {
                 let cid = &self.groups[owner[j]].0;
                 let col = &self.columns[self.indicator_positions[j]];
                 let lambda = result["measurement"]["outer_loadings"][cid][&self.indicator_ids[j]]
                     .as_f64()
                     .or_else(|| result["measurement"]["outer_loadings"][cid][col].as_f64())
-                    .unwrap_or(0.0);
+                    .ok_or_else(|| format!("Blindfolding loading is unavailable for {cid}: {}", self.indicator_ids[j]))?;
                 let preds: Vec<_> = parsed
                     .paths
                     .iter()
@@ -119,22 +122,21 @@ impl Context {
                                     .ok_or("Blindfolding score length mismatch")
                             })
                             .transpose()?
-                            .unwrap_or(0.0);
+                            .ok_or_else(|| format!("Blindfolding scores are unavailable for {cid}"))?;
                         let predicted = means[j] + scales[j] * lambda * score;
                         sse_comm[j] += (raw[i][j] - predicted).powi(2);
                         sso_comm[j] += (raw[i][j] - means[j]).powi(2);
                         if !preds.is_empty() && self.endogenous.contains(cid) {
                             let predicted_score: f64 = preds
                                 .iter()
-                                .map(|from| {
-                                    result["structural"]["path_coefficients"][cid][*from]
-                                        .as_f64()
-                                        .unwrap_or(0.0)
-                                        * result["construct_scores"][*from][i]
-                                            .as_f64()
-                                            .unwrap_or(0.0)
+                                .map(|from| -> Result<f64, String> {
+                                    let beta = result["structural"]["path_coefficients"][cid][*from].as_f64()
+                                        .ok_or_else(|| format!("Blindfolding path is unavailable for {from} -> {cid}"))?;
+                                    let score = result["construct_scores"][*from][i].as_f64()
+                                        .ok_or_else(|| format!("Blindfolding score is unavailable for {from}"))?;
+                                    Ok(beta * score)
                                 })
-                                .sum();
+                                .collect::<Result<Vec<_>, _>>()?.iter().sum();
                             let predicted = means[j] + scales[j] * lambda * predicted_score;
                             sse_red[j] += (raw[i][j] - predicted).powi(2);
                             sso_red[j] += (raw[i][j] - means[j]).powi(2);
@@ -213,6 +215,7 @@ pub fn run_with_control(
     progress: &(dyn Fn(usize, usize) + Sync),
 ) -> Result<Value, String> {
     let cfg = model::settings(&settings)?;
+    if rows.iter().any(|row| row.len() != columns.len()) { return Err("Dataset row width differs from columns".into()); }
     let parsed = model::parse(&spec)?;
     let mut all_cols = Vec::new();
     let mut reflective = Vec::new();
@@ -247,7 +250,7 @@ pub fn run_with_control(
                         indices.push(index);
                     }
                 }
-            }
+            } else { return Err(format!("Missing blindfolding indicator column: {col}")); }
         }
         if !indices.is_empty() {
             groups.push((
@@ -292,18 +295,14 @@ pub fn run_with_control(
                 .collect()
         })
         .collect();
+    if clean.iter().flatten().any(|v| v.is_infinite()) { return Err("Blindfolding indicators contain infinite values".into()); }
+    if cfg["missing_treatment"] == "none" && clean.iter().flatten().any(|v| v.is_nan()) {
+        return Err("Missing values found in blindfolding indicators; choose a missing-data treatment or provide complete data.".into());
+    }
     if cfg["missing_treatment"] == "mean" {
-        for j in 0..all_cols.len() {
-            let observed: Vec<_> = clean.iter().map(|r| r[j]).filter(|v| !v.is_nan()).collect();
-            let mean = stats::mean(&observed, None);
-            for row in &mut clean {
-                if row[j].is_nan() {
-                    row[j] = mean;
-                }
-            }
-        }
+        if clean.iter().flatten().any(|v| v.is_nan()) { return Err("Blindfolding does not yet support mean replacement with missing data; choose complete-case deletion or provide complete data.".into()); }
     } else {
-        clean.retain(|r| reflective_positions.iter().all(|&j| !r[j].is_nan()));
+        clean.retain(|r| r.iter().all(|v| v.is_finite()));
     }
     let n = clean.len();
     let d = options.omission_distance;

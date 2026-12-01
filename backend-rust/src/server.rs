@@ -56,31 +56,73 @@ pub fn serve(host: &str, port: u16) -> Result<(), String> {
     }
     Ok(())
 }
+const MAX_HTTP_LINE: u64 = 32 * 1024;
+const MAX_HTTP_HEADERS: usize = 64 * 1024;
+const MAX_HTTP_BODY: usize = 256 * 1024 * 1024;
+
+fn trusted_origin(origin: &str) -> bool {
+    matches!(origin,
+        "http://localhost:5185" | "http://127.0.0.1:5185" | "tauri://localhost"
+        | "http://tauri.localhost" | "https://tauri.localhost")
+}
+
+fn reject_http(stream: &mut TcpStream, status: &str, message: &str) -> Result<(), String> {
+    let body = json!({"error": message}).to_string();
+    write!(stream,"HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len())
+        .map_err(|error| error.to_string())
+}
+
 fn handle(mut stream: TcpStream) -> Result<(), String> {
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
     let mut line = String::new();
-    reader.read_line(&mut line).map_err(|e| e.to_string())?;
+    (&mut reader).take(MAX_HTTP_LINE).read_line(&mut line).map_err(|e| e.to_string())?;
+    if !line.ends_with("\r\n") || line.len() as u64 == MAX_HTTP_LINE {
+        return reject_http(&mut stream, "400 Bad Request", "Invalid HTTP request line");
+    }
     let mut parts = line.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let target = parts.next().unwrap_or("/").to_string();
-    let mut length = 0usize;
+    let mut length = None;
     let mut origin = None;
+    let mut header_bytes = 0;
     loop {
         line.clear();
-        reader.read_line(&mut line).map_err(|e| e.to_string())?;
-        if line == "\r\n" || line.is_empty() {
+        (&mut reader).take(MAX_HTTP_LINE).read_line(&mut line).map_err(|e| e.to_string())?;
+        header_bytes += line.len();
+        if header_bytes > MAX_HTTP_HEADERS || !line.ends_with("\r\n") || line.len() as u64 == MAX_HTTP_LINE {
+            return reject_http(&mut stream, "431 Request Header Fields Too Large", "Invalid or excessive request headers");
+        }
+        if line == "\r\n" {
             break;
         }
         if let Some((name, value)) = line.split_once(':') {
             if name.eq_ignore_ascii_case("content-length") {
-                length = value.trim().parse().unwrap_or(0);
+                if length.is_some() {
+                    return reject_http(&mut stream, "400 Bad Request", "Duplicate content length");
+                }
+                let Ok(size) = value.trim().parse::<usize>() else {
+                    return reject_http(&mut stream, "400 Bad Request", "Invalid content length");
+                };
+                length = Some(size);
+            } else if name.eq_ignore_ascii_case("transfer-encoding") {
+                return reject_http(&mut stream, "400 Bad Request", "Transfer encoding is not supported");
             } else if name.eq_ignore_ascii_case("origin") {
+                if origin.is_some() || !trusted_origin(value.trim()) {
+                    return reject_http(&mut stream, "403 Forbidden", "Origin is not permitted");
+                }
                 origin = Some(value.trim().to_owned());
             }
         }
     }
-    let mut raw = vec![0; length];
-    reader.read_exact(&mut raw).map_err(|e| e.to_string())?;
+    let length = length.unwrap_or(0);
+    if length > MAX_HTTP_BODY {
+        return reject_http(&mut stream, "413 Content Too Large", "Request body exceeds 256 MiB");
+    }
+    let mut raw = Vec::new();
+    (&mut reader).take(length as u64).read_to_end(&mut raw).map_err(|e|e.to_string())?;
+    if raw.len()!=length {
+        return reject_http(&mut stream, "400 Bad Request", "Incomplete request body");
+    }
     let body = if raw.is_empty() {
         json!({})
     } else {
@@ -95,16 +137,7 @@ fn handle(mut stream: TcpStream) -> Result<(), String> {
     };
     let response = serde_json::to_vec(&value).map_err(|e| e.to_string())?;
     write!(stream,"HTTP/1.1 {} {}\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Headers: Content-Type, X-License-Token\r\nAccess-Control-Allow-Methods: GET, POST, PATCH, OPTIONS\r\nContent-Length: {}\r\nConnection: close\r\n",status,if status==200{"OK"}else{"Bad Request"},response.len()).map_err(|e|e.to_string())?;
-    if let Some(origin) = origin.filter(|value| {
-        matches!(
-            value.as_str(),
-            "http://localhost:5185"
-                | "http://127.0.0.1:5185"
-                | "tauri://localhost"
-                | "http://tauri.localhost"
-                | "https://tauri.localhost"
-        )
-    }) {
+    if let Some(origin) = origin {
         write!(
             stream,
             "Access-Control-Allow-Origin: {origin}\r\nVary: Origin\r\n"
@@ -316,6 +349,7 @@ fn route(
             Ok(json!({"status":"success","path":canonicalize_or_normalize(&path)}))
         }
         ("GET", "/project/metadata") => project(&body, query)?.metadata(),
+        ("POST", "/project/save-gsca-score-dataset") => save_gsca_scores(&body,query),
         ("GET", "/project/datasets") => Ok(json!({"datasets":project(&body,query)?.datasets()?})),
         ("GET", "/project/load-data") => {
             let data =
@@ -462,7 +496,7 @@ fn route(
             let second = store.snapshot(ids[1].as_str().ok_or("Invalid snapshot")?)?;
             if first.is_null() || second.is_null() { return Err("Saved model not found".into()); }
             let options: crate::predict::Options = serde_json::from_value(body["options"].clone()).map_err(|e| e.to_string())?;
-            let results = crate::predict::compare(columns, rows, [first["spec"].clone(), second["spec"].clone()], json!({}), options)?;
+            let results = crate::predict::compare(columns, rows, [first["spec"].clone(), second["spec"].clone()], body.get("settings").cloned().unwrap_or_else(|| json!({})), options)?;
             Ok(json!({"status":"success","results":results}))
         }
         ("POST", "/data/groups/generate") => {
@@ -476,22 +510,11 @@ fn route(
             )
         }
         ("POST", "/power/calculate") => power_route(&body),
-        ("POST", "/power/plan") => power::plan(&body),
+        ("POST", "/power/plan") => power::analyze(&body),
         ("POST", "/dataset/statistics") => crate::dataset_statistics::calculate(&body),
         ("POST", "/system/open-url") => {
             let url = text(&body, query, "url").ok_or("url parameter required")?;
-            #[cfg(target_os = "macos")]
-            {
-                let _ = std::process::Command::new("open").arg(&url).spawn();
-            }
-            #[cfg(target_os = "windows")]
-            {
-                let _ = std::process::Command::new("cmd").args(["/c", "start", "", &url]).spawn();
-            }
-            #[cfg(target_os = "linux")]
-            {
-                let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
-            }
+            crate::external_url::open_external(&url)?;
             Ok(json!({"status": "success"}))
         }
         ("GET", "/power/table") => Ok(
@@ -896,6 +919,7 @@ fn bootstrap_start(body: &Value, query: &HashMap<String, String>) -> Result<Valu
         direction: direction.into(),
         n_workers: if body["parallel"].as_bool() == Some(false) { Some(1) } else { None },
         model_settings: model_settings.clone(),
+        include_raw_samples: body["include_raw_samples"].as_bool().unwrap_or(true),
         ..Default::default()
     };
     thread::spawn(move || {
@@ -908,7 +932,7 @@ fn bootstrap_start(body: &Value, query: &HashMap<String, String>) -> Result<Valu
             &cancel,
             &move |done, _| {
                 if let Ok(mut j) = progress_job.lock() {
-                    j.current = done;
+                    j.current = j.current.max(done);
                 }
             },
         );
@@ -1015,7 +1039,65 @@ fn power_route(body: &Value) -> Result<Value, String> {
         json!({"status":"success","achieved_power":achieved,"adequate_power":achieved>=target,"minimum_sample_size_required":minimum,"ten_times_rule":power::ten_times(number(body,"max_formative_indicators",1),number(body,"max_paths_into_construct",1)),"parameters":body}),
     )
 }
+fn save_gsca_scores(body: &Value, query: &HashMap<String,String>) -> Result<Value,String> {
+    let store=project(body,query)?;
+    let model_id=text(body,query,"model_id").ok_or("Choose a saved GSCA model.")?;
+    let saved=store.load_results("pls",Some(&model_id),Some("gsca"))?;
+    let original_id=saved["dataset_id"].as_str().ok_or("Run GSCA on a saved dataset first.")?;
+    let original=store.dataset(Some(original_id))?;
+    let scores=&saved["results"]["component_scores"];
+    let names=scores["names"].as_array().ok_or("Run GSCA again to generate component scores.")?;
+    let cases=scores["case_indices"].as_array().ok_or("Missing GSCA score row indices.")?;
+    let values=scores["values"].as_array().ok_or("Missing GSCA scores.")?;
+    if cases.len()!=values.len() || cases.is_empty() {
+        return Err("Saved score rows are inconsistent.".into());
+    }
+    let (Some(columns),Some(rows))=(original["columns"].as_array(),original["rows"].as_array()) else {
+        return Err("The source dataset is unavailable.".into());
+    };
+    let source_hash=crate::python_json::spec_hash(&json!({"columns":columns,"rows":rows}));
+    if saved["dataset_hash"].as_str()!=Some(source_hash.as_str()) {
+        return Err("The dataset differs from the one used for this GSCA run. Refit before creating a score dataset.".into());
+    }
+    let mut columns:Vec<_>=columns.iter().map(|v|v.as_str().map(str::to_owned).ok_or("Invalid source column")).collect::<Result<_,_>>()?;
+    let unique=|columns:&[String],base:&str| {
+        if !columns.iter().any(|v|v==base) {return base.to_owned();}
+        (2..).map(|i|format!("{base} ({i})")).find(|n|!columns.contains(n)).unwrap()
+    };
+    let source_row=unique(&columns,"Source row");
+    columns.push(source_row.clone());
+    let mut score_columns=Vec::new();
+    for name in names {
+        let name=unique(&columns,name.as_str().ok_or("Invalid score name")?);
+        columns.push(name.clone());
+        score_columns.push(name);
+    }
+    let mut result_rows=Vec::with_capacity(values.len());
+    for (case,values) in cases.iter().zip(values) {
+        let i=case.as_u64().and_then(|v|v.checked_sub(1)).and_then(|v|usize::try_from(v).ok()).ok_or("Invalid score row index.")?;
+        let mut row=rows.get(i).and_then(Value::as_array).cloned().ok_or("A source row used to fit GSCA is unavailable.")?;
+        let values=values.as_array().filter(|v|v.len()==names.len() && v.iter().all(Value::is_number)).ok_or("Invalid score row.")?;
+        row.push(case.clone());
+        row.extend(values.iter().cloned());
+        result_rows.push(row);
+    }
+    let id=format!("gsca-scores-{}",uuid::Uuid::new_v4());
+    let name=body["name"].as_str().map(str::trim).filter(|v|!v.is_empty()).map(str::to_owned)
+        .unwrap_or_else(||format!("{} · GSCA scores",original["name"].as_str().unwrap_or("Dataset")));
+    store.save_dataset(Dataset { id:Some(id.clone()),name:name.clone(),columns:columns.clone(),rows:result_rows.clone(),
+        parent_id:Some(original_id.into()),kind:"derived".into(),
+        derivation:json!({"operation":"gsca_component_scores","model_id":model_id,"source_hash":source_hash,"run_created_at":saved["created_at"],"score_columns":score_columns,"source_row_column":source_row}),
+        ..Default::default() })?;
+    Ok(json!({"dataset_id":id,"dataset_name":name,"columns":columns,"rows":result_rows}))
+}
+
 fn analysis(path: &str, body: &Value, query: &HashMap<String, String>) -> Result<Value, String> {
+    if (path.starts_with("/analysis/cbsem") || path.strip_prefix("/analysis/").is_some_and(|kind| crate::structural_models::ANALYSES.contains(&kind))) && (body.get("columns").is_some() || body.get("rows").is_some()) {
+        if !body["columns"].as_array().is_some_and(|columns| columns.iter().all(Value::is_string))
+            || !body["rows"].as_array().is_some_and(|rows| rows.iter().all(Value::is_array)) {
+            return Err("Provide both named columns and observation rows, or select a saved dataset.".into());
+        }
+    }
     let (columns, mut rows, dataset_id) = dataset(body, query)?;
     if let Some(filter) = body.pointer("/settings/data_filter").filter(|v| !v.is_null()) {
         let column = filter["column"].as_str().ok_or("Group variable is required")?;
@@ -1032,9 +1114,80 @@ fn analysis(path: &str, body: &Value, query: &HashMap<String, String>) -> Result
             if block.indicators.iter().any(|id| !weights.get(id).and_then(Value::as_f64).is_some_and(f64::is_finite)) || !block.indicators.iter().any(|id| weights[id].as_f64().unwrap_or(0.0) != 0.0) { return Err(format!("Provide finite initial weights with at least one nonzero weight for {}", block.id)); }
         }
     }
-    if path == "/analysis/pca" {
-        let results = crate::pca::run(&columns, &rows, &spec)?;
-        project(body, query)?.save_results(Results { results: results.clone(), spec, model_id: text(body, query, "model_id"), dataset_id: dataset_id.as_str().map(str::to_owned), analysis_type: "pca".into(), ..Default::default() })?;
+    if let Some(kind) = path.strip_prefix("/analysis/").filter(|kind| crate::structural_models::ANALYSES.contains(kind)) {
+        let settings = body.get("settings").unwrap_or(&Value::Null);
+        let options = body.get("options").unwrap_or(&Value::Null);
+        let results = crate::structural_models::run(kind, &columns, &rows, &spec, settings, options)?;
+        let dataset_hash=(kind=="gsca").then(||crate::python_json::spec_hash(&json!({"columns":columns,"rows":rows})));
+        project(body, query)?.save_results(Results {
+            results: results.clone(), spec, model_id: text(body, query, "model_id"),
+            dataset_hash, dataset_id: dataset_id.as_str().map(str::to_owned), analysis_type: kind.replace('-', "_"),
+            diagram_layout: body["diagram_layout"].clone(),
+            params: json!({"settings":settings,"options":options}), ..Default::default()
+        })?;
+        return Ok(json!({"status":"success","results":results}));
+    }
+    if path == "/analysis/pca" || path == "/analysis/cbsem-pca" {
+        let settings = body.get("settings").unwrap_or(&Value::Null);
+        let (analysis_id, results) = if path.ends_with("cbsem-pca") {
+            ("cbsem_pca", crate::pca::run_cbsem(&columns, &rows, &spec, settings)?)
+        } else {
+            ("pca", crate::pca::run_with_settings(&columns, &rows, &spec, settings)?)
+        };
+        project(body, query)?.save_results(Results { results: results.clone(), spec, model_id: text(body, query, "model_id"), dataset_id: dataset_id.as_str().map(str::to_owned), analysis_type: analysis_id.into(), diagram_layout:body["diagram_layout"].clone(), ..Default::default() })?;
+        return Ok(json!({"status":"success","results":results}));
+    }
+    if matches!(path, "/analysis/cbsem-comparison" | "/analysis/cbsem-mga-comparison") {
+        let store = project(body, query)?;
+        let model_id = text(body, query, "model_id");
+        let other_id = body.pointer("/options/other_model_id").and_then(Value::as_str).filter(|id| !id.is_empty()).ok_or("Choose a saved model to compare.")?;
+        if model_id.as_deref() == Some(other_id) { return Err("Choose a different model to compare.".into()); }
+        let other = store.load_model(Some(other_id))?;
+        if other["spec"]["model_type"] != "CB-SEM" { return Err("Save the comparison model as a CB-SEM model first.".into()); }
+        let mut results = crate::cbsem::compare(&columns, &rows, &spec, &other["spec"], body.get("settings").unwrap_or(&Value::Null),
+            if path.ends_with("mga-comparison") { Some(body.pointer("/options/group_column").and_then(Value::as_str).ok_or("Choose a group variable.")?) } else { None })?;
+        results["comparison_model_id"] = json!(other_id);
+        let analysis_type = if path.ends_with("mga-comparison") { "cbsem_mga_comparison" } else { "cbsem_comparison" };
+        store.save_results(Results { results:results.clone(), spec, model_id, dataset_id:dataset_id.as_str().map(str::to_owned), analysis_type:analysis_type.into(), diagram_layout:body["diagram_layout"].clone(), params:json!({"comparison_model_spec":other["spec"],"settings":body["settings"]}), ..Default::default() })?;
+        return Ok(json!({"status":"success","results":results}));
+    }
+    if matches!(path, "/analysis/cbsem" | "/analysis/cbsem-bootstrap" | "/analysis/cbsem-mga" | "/analysis/cbsem-invariance") {
+        let settings = body.get("settings").unwrap_or(&Value::Null);
+        let (id, results) = if path.ends_with("bootstrap") {
+            ("cbsem_bootstrap", crate::cbsem::bootstrap(&columns, &rows, &spec, settings, body.get("options").unwrap_or(&Value::Null))?)
+        } else if matches!(path, "/analysis/cbsem-mga" | "/analysis/cbsem-invariance") {
+            let invariance = path.ends_with("invariance");
+            (if invariance { "cbsem_invariance" } else { "cbsem_mga" }, crate::cbsem::run_groups(&columns, &rows, &spec, settings, body.get("options").unwrap_or(&Value::Null), invariance)?)
+        } else {
+            ("cbsem", crate::cbsem::run(&columns, &rows, &spec, settings)?)
+        };
+        project(body, query)?.save_results(Results { results: results.clone(), spec, model_id: text(body, query, "model_id"), dataset_id: dataset_id.as_str().map(str::to_owned), analysis_type: id.into(), diagram_layout:body["diagram_layout"].clone(), params:json!({"settings":settings,"options":body["options"]}), ..Default::default() })?;
+        return Ok(json!({"status":"success","results":results}));
+    }
+    if path == "/analysis/ordinal-pls" {
+        let ordinal_columns: Vec<String> = serde_json::from_value(body.get("ordinal_columns").cloned().ok_or("Select ordinal indicator columns")?).map_err(|e| format!("Invalid ordinal indicator columns: {e}"))?;
+        let results = crate::ordinal_pls::run(columns, rows, spec.clone(), body.get("settings").cloned().unwrap_or(Value::Null), ordinal_columns)?;
+        project(body, query)?.save_results(Results { results: results.clone(), spec, model_id: text(body, query, "model_id"), dataset_id: dataset_id.as_str().map(str::to_owned), analysis_type: "ordinal_pls".into(), ..Default::default() })?;
+        return Ok(json!({"status":"success","results":results}));
+    }
+    if path == "/analysis/ordinal-bootstrap" {
+        let ordinal_columns:Vec<String> = serde_json::from_value(body.get("ordinal_columns").cloned().ok_or("Select ordinal indicator columns")?).map_err(|e| format!("Invalid ordinal indicator columns: {e}"))?;
+        let options = serde_json::from_value(body.get("options").cloned().unwrap_or_else(|| json!({}))).map_err(|e| format!("Invalid ordinal bootstrap options: {e}"))?;
+        let results = crate::ordinal_pls::bootstrap(columns,rows,spec.clone(),body.get("settings").cloned().unwrap_or(Value::Null),ordinal_columns,options)?;
+        project(body, query)?.save_results(Results { results:results.clone(),spec,model_id:text(body,query,"model_id"),dataset_id:dataset_id.as_str().map(str::to_owned),analysis_type:"ordinal_bootstrap".into(),..Default::default() })?;
+        return Ok(json!({"status":"success","results":results}));
+    }
+    if path == "/analysis/experimental-fimix" || path == "/analysis/experimental-pos" {
+        let options = body.get("options").cloned().unwrap_or_else(|| json!({}));
+        let settings = body.get("settings").cloned().unwrap_or(Value::Null);
+        let (id, results) = if path.ends_with("fimix") {
+            let options = serde_json::from_value(options).map_err(|e| format!("Invalid mixture options: {e}"))?;
+            ("experimental_fimix", crate::fimix::run_model(columns, rows, spec.clone(), settings, options)?)
+        } else {
+            let options = serde_json::from_value(options).map_err(|e| format!("Invalid segmentation options: {e}"))?;
+            ("experimental_pos", crate::pos::run_model(columns, rows, spec.clone(), settings, options)?)
+        };
+        project(body, query)?.save_results(Results { results: results.clone(), spec, model_id: text(body, query, "model_id"), dataset_id: dataset_id.as_str().map(str::to_owned), analysis_type: id.into(), ..Default::default() })?;
         return Ok(json!({"status":"success","results":results}));
     }
     let op = match path {
@@ -1098,14 +1251,123 @@ mod tests {
     use super::*;
 
     #[test]
+    fn loopback_requests_enforce_browser_origin_and_body_limits() {
+        let call = |headers: &str| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            client.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            let worker = thread::spawn(move || handle(listener.accept().unwrap().0).unwrap());
+            write!(client, "GET /health HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n").unwrap();
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut response = String::new();
+            client.read_to_string(&mut response).unwrap();
+            worker.join().unwrap();
+            response
+        };
+        let trusted = call("Origin: http://tauri.localhost\r\n");
+        assert!(trusted.starts_with("HTTP/1.1 200"));
+        assert!(trusted.contains("Access-Control-Allow-Origin: http://tauri.localhost"));
+        assert!(call("Origin: https://example.invalid\r\n").starts_with("HTTP/1.1 403"));
+        assert!(call(&format!("Content-Length: {}\r\n", MAX_HTTP_BODY + 1)).starts_with("HTTP/1.1 413"));
+        assert!(call("Content-Length: 0\r\nContent-Length: 0\r\n").starts_with("HTTP/1.1 400"));
+    }
+
+    #[test]
     fn study_planner_and_distribution_routes_return_results() {
         let query=HashMap::new();
         let plan=route("POST","/power/plan",&query,json!({"test":"independent_t","effect_size":0.5,"alpha":0.05,"power":0.8})).unwrap();
         assert_eq!(plan["sample_size"],128);
+        let post=route("POST","/power/plan",&query,json!({"analysis_type":"post_hoc","test":"independent_t","sample_size":64,"group_1":32,"group_2":32,"effect_size":0.5,"alpha":0.05})).unwrap();
+        assert!((post["achieved_power"].as_f64().unwrap()-0.5036381673680052).abs()<1e-7);
         assert!(plan["curve"].as_array().is_some_and(|v|v.len()>1));
         let distribution=route("POST","/dataset/statistics",&query,json!({"test":"normality","values":[1,2,3,4,5,6,7,20]})).unwrap();
         assert!(distribution["shapiro_wilk"]["p_value"].is_number());
         assert!(distribution["lilliefors"]["p_value"].is_number());
+    }
+
+    #[test]
+    fn structural_routes_use_saved_datasets_and_keep_distinct_reports() {
+        let base = std::env::temp_dir().join(format!("statsem-structural-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&base).unwrap();
+        let path = base.join("study.stsm");
+        let store = Store::new(&path);
+        store.create("Structural models").unwrap();
+        let mut rng = crate::rng::Pcg64::from_optional_seed(Some(44)).unwrap();
+        let rows = (0..180).map(|_| {
+            let x = rng.normal();
+            let y = 0.8*x+rng.normal();
+            let binary = u8::from(0.6*x+rng.normal()>0.0);
+            vec![json!(x),json!(y),json!(binary)]
+        }).collect();
+        store.save_dataset(Dataset { id:Some("data".into()),columns:vec!["x".into(),"y".into(),"binary".into()],rows,..Default::default() }).unwrap();
+        for &kind in crate::structural_models::ANALYSES {
+            let family = if kind.starts_with("gsca") {"GSCA"} else if kind.starts_with("path-") {"Path Analysis"} else {"Regression"};
+            let outcome=if kind=="logistic-regression" {"binary"} else {"y"};
+            let spec=json!({"model_type":family,"dataset_id":"data","constructs":[{"id":"x","indicators":["x"]},{"id":"y","indicators":[outcome]}],"paths":[{"from":"x","to":"y"}]});
+            store.save_model(&spec,&json!({"nodes":[]}),Some(family)).unwrap();
+            let body=json!({"project_path":path,"dataset_id":"data","model_id":family,"diagram_layout":{"nodes":[]},"options":{"samples":100,"seed":42}});
+            let output=route("POST",&format!("/analysis/{kind}"),&HashMap::new(),body).unwrap_or_else(|error|panic!("{kind}: {error}"));
+            let saved=store.load_results("pls",Some(family),Some(&kind.replace('-', "_"))).unwrap();
+            assert_eq!(saved["results"],output["results"]);
+            assert_eq!(saved["spec"],spec);
+            assert_eq!(saved["diagram_layout"]["nodes"],json!([]));
+            assert_eq!(saved["stale"],false);
+        }
+        let scores=route("POST","/project/save-gsca-score-dataset",&HashMap::new(),json!({"project_path":path,"model_id":"GSCA"})).unwrap();
+        assert_eq!(scores["rows"].as_array().unwrap().len(),180);
+        assert_eq!(scores["columns"][3],"Source row");
+        assert_eq!(scores["rows"][179][3],180);
+        let derived=store.dataset(scores["dataset_id"].as_str()).unwrap();
+        assert_eq!(derived["parent_id"],"data");
+        assert_eq!(store.list_analysis_types(Some("Regression")).unwrap().len(),5);
+        assert_eq!(store.list_analysis_types(Some("GSCA")).unwrap().len(),2);
+        assert_eq!(store.list_analysis_types(Some("Path Analysis")).unwrap().len(),2);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn cbsem_routes_use_project_data_and_persist_distinct_analyses() {
+        let base = std::env::temp_dir().join(format!("statsem-cbsem-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&base).unwrap();
+        let path = base.join("model.pls");
+        let store = Store::new(&path);
+        store.create("CB-SEM validation").unwrap();
+        let mut rng = crate::rng::Pcg64::from_optional_seed(Some(22)).unwrap();
+        let cols: Vec<_> = ["a1", "a2", "a3", "b1", "b2", "b3", "c1", "c2", "c3", "group"].into_iter().map(str::to_owned).collect();
+        let rows = (0..500).map(|i| {
+            let a=rng.normal();
+            let b=rng.normal()+0.25*a;
+            let c=rng.normal()+0.3*a+0.45*b;
+            let mut row: Vec<_> = [a,b,c].into_iter().flat_map(|f| [f, f*0.8, f*1.2])
+                .map(|value| json!(value+0.5*rng.normal())).collect();
+            row.push(json!(i % 2));
+            row
+        }).collect();
+        store.save_dataset(Dataset { id:Some("data".into()), name:"Simulated".into(), columns:cols, rows, ..Default::default() }).unwrap();
+        let cfa = json!({"model_type":"CB-SEM","constructs":[{"id":"A","indicators":["a1","a2","a3"]},
+            {"id":"B","indicators":["b1","b2","b3"]},{"id":"C","indicators":["c1","c2","c3"]}]});
+        let mut sem = cfa.clone();
+        sem["paths"]=json!([{"from":"A","to":"C"},{"from":"B","to":"C"}]);
+        let mut reduced = sem.clone();
+        reduced["paths"].as_array_mut().unwrap().pop();
+        store.save_model(&reduced, &Value::Null, Some("other")).unwrap();
+        let query = HashMap::new();
+        for (url,id,model) in [
+            ("cbsem","cbsem",&sem),("cbsem-bootstrap","cbsem_bootstrap",&sem),
+            ("cbsem-invariance","cbsem_invariance",&cfa),("cbsem-mga","cbsem_mga",&sem),
+            ("cbsem-pca","cbsem_pca",&sem),("cbsem-comparison","cbsem_comparison",&sem),
+            ("cbsem-mga-comparison","cbsem_mga_comparison",&sem),
+        ] {
+            let body = json!({"project_path":path,"model_id":"default","dataset_id":"data","spec":model,
+                "diagram_layout":{"nodes":[]},"options":{"group_column":"group","samples":100,"seed":91,"other_model_id":"other"}});
+            let response = analysis(&format!("/analysis/{url}"), &body, &query).unwrap_or_else(|err| panic!("{url}: {err}"));
+            let saved = store.load_results("pls", Some("default"), Some(id)).unwrap();
+            assert_eq!(saved["results"],response["results"],"{id}");
+            assert_eq!(saved["dataset_id"],"data");
+            assert_eq!(saved["diagram_layout"]["nodes"],json!([]));
+        }
+        assert_eq!(store.list_analysis_types(Some("default")).unwrap().len(),7);
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
@@ -1121,6 +1383,44 @@ mod tests {
         assert!(store.list_analysis_types(Some("default")).unwrap().contains(&"pca".to_string()));
         let saved = store.load_results("pls", Some("default"), Some("pca")).unwrap();
         assert_eq!(saved["results"]["method"], "standardized_pca");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn ordinal_pls_endpoint_saves_restricted_results() {
+        let base = std::env::temp_dir().join(format!("statsem-ordinal-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&base).unwrap();
+        let path = base.join("model.pls");
+        let store = Store::new(&path); store.create("Test").unwrap();
+        let mut rows = Vec::new();
+        for (a,b,n) in [(0,0,30),(0,1,20),(1,0,20),(1,1,30)] { for _ in 0..n { rows.push(json!([a,b])); } }
+        let mut body = json!({"project_path":path,"model_id":"default","columns":["x","y"],"rows":rows,"spec":{"constructs":[{"id":"A","indicators":["x"]},{"id":"B","indicators":["y"]}],"paths":[{"from":"A","to":"B"}]},"settings":{"missing_treatment":"listwise"},"ordinal_columns":["x","y"]});
+        let output = analysis("/analysis/ordinal-pls", &body, &HashMap::new()).unwrap();
+        assert_eq!(output["results"]["n_samples"], 100);
+        let saved = store.load_results("pls", Some("default"), Some("ordinal_pls")).unwrap();
+        assert_eq!(saved["results"]["algorithm"], "ordinal_pls");
+        body["options"] = json!({"samples":20,"seed":42});
+        let boot = analysis("/analysis/ordinal-bootstrap", &body, &HashMap::new()).unwrap();
+        assert!(boot["results"]["actual_samples"].as_u64().unwrap()>=16);
+        let saved = store.load_results("pls", Some("default"), Some("ordinal_bootstrap")).unwrap();
+        assert_eq!(saved["results"]["algorithm"],"ordinal_pls_percentile_bootstrap");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn experimental_segmentation_endpoints_save_distinct_results() {
+        let base=std::env::temp_dir().join(format!("statsem-segments-{}",uuid::Uuid::new_v4()));
+        fs::create_dir_all(&base).unwrap(); let path=base.join("model.pls");
+        let store=Store::new(&path); store.create("Test").unwrap();
+        let rows:Vec<_>=(0..30).map(|i| { let x=(i/2) as f64; let y=(if i%2==0 {x} else {-x})+0.1*(i as f64*0.7).sin(); json!([x,y]) }).collect();
+        let mut body=json!({"project_path":path,"model_id":"default","columns":["x","y"],"rows":rows,"spec":{"constructs":[{"id":"X","indicators":["x"]},{"id":"Y","indicators":["y"]}],"paths":[{"from":"X","to":"Y"}]},"settings":{"missing_treatment":"none"},"options":{"segments":1,"starts":1}});
+        let fimix=analysis("/analysis/experimental-fimix",&body,&HashMap::new()).unwrap();
+        assert_eq!(fimix["results"]["algorithm"],"experimental_fixed_score_structural_mixture");
+        body["options"]=json!({"segments":2,"starts":1,"min_segment_size":6,"max_moves":2,"max_evaluations":20});
+        let pos=analysis("/analysis/experimental-pos",&body,&HashMap::new()).unwrap();
+        assert_eq!(pos["results"]["algorithm"],"experimental_pls_r2_partition");
+        let analyses=store.list_analysis_types(Some("default")).unwrap();
+        assert!(analyses.contains(&"experimental_fimix".to_string()) && analyses.contains(&"experimental_pos".to_string()));
         fs::remove_dir_all(base).unwrap();
     }
 
@@ -1170,7 +1470,7 @@ mod tests {
             "paths":[{"from":"A","to":"B"}]
         });
         for consistent in [false, true] {
-            let body = json!({"project_path":path,"columns":columns,"rows":rows,"spec":spec,"consistent":consistent,"n_boot":8,"mode":"basic","parallel":false});
+            let body = json!({"project_path":path,"columns":columns,"rows":rows,"spec":spec,"consistent":consistent,"n_boot":8,"mode":"basic","parallel":false,"include_raw_samples":false});
             let started = bootstrap_start(&body, &HashMap::new()).unwrap();
             let job_id = started["job_id"].as_str().unwrap();
             let deadline = Instant::now() + std::time::Duration::from_secs(20);
@@ -1184,6 +1484,9 @@ mod tests {
             let kind = if consistent { "_saved_consistent_pls" } else { "pls" };
             let saved = store.load_results("pls", Some("default"), Some(kind)).unwrap();
             assert!(saved["results"]["bootstrap"].is_object(), "{saved}");
+            assert!(saved["results"]["bootstrap"]["parameter_summary"].is_object());
+            assert!(saved["results"]["bootstrap"].get("samples_dict").is_none());
+            assert!(saved["results"]["bootstrap"].get("samples_matrix").is_none());
             assert_eq!(saved["results"]["is_consistent"] == true, consistent);
         }
         assert!(!store.load_results("pls", Some("default"), Some("pls")).unwrap()["results"]["bootstrap"].is_null());

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import statsemWhiteLogo from '../assets/statsem-white.svg';
 import { useStore, LICENSE_INFO, type AppSettings } from '../store';
 import { ACCENT_PRESETS, getContrastTextColor, applyAccentColor } from '../utils/theme';
 import { getTierLabel, getModeLabel } from '../utils/license';
@@ -186,7 +187,7 @@ export const SettingsModal: React.FC = () => {
               <div className="settings-section">
                 <div className="settings-section__header">Application</div>
                 <div className="settings-row settings-row--app">
-                  <div className="settings-app-icon">ST</div>
+                  <img className="settings-app-icon" src={statsemWhiteLogo} alt="" />
                   <div className="settings-app-info">
                     <div className="settings-app-name">
                       StatSEM Desktop

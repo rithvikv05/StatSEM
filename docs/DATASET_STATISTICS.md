@@ -38,7 +38,11 @@ Group-test results are saved in the study under the dataset when calculated.
 Use the saved results selector to reopen a run; the app checks the data used
 by the run and flags changes. Normality assessments can be saved individually.
 Both can be exported as CSV or Excel, including diagnostic and plot data when
-available. Normality checks run again when a dataset is reopened or changed.
+available. **Copy tables** copies the visible result tables as rich text for
+Word and as tab-separated text for spreadsheets. **Export HTML** and
+**Export report** generate the formatted tables for the selected calculation.
+In Export report, choose PDF or Word and select the tables to include.
+Normality checks run again when a dataset is reopened or changed.
 
 ANOVA, ANCOVA, MANOVA, and MANCOVA also support an optional second grouping
 factor and an optional factor-by-factor interaction. Factor effects use

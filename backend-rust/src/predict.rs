@@ -26,6 +26,7 @@ fn predicted_score(target: &str, paths: &[[String; 2]], scores: &Map<String, Val
     let mut predicted = vec![0.0; size];
     if parents.is_empty() {
         let observed = scores.get(target).and_then(Value::as_array).ok_or_else(|| format!("Missing antecedent scores for {target}"))?;
+        if observed.len() != size { return Err(format!("Invalid antecedent score count for {target}")); }
         for (out, value) in predicted.iter_mut().zip(observed) { *out = value.as_f64().ok_or("Invalid antecedent score")?; }
     } else {
         for parent in parents {
@@ -128,6 +129,11 @@ pub fn run_with_control(
     progress: &(dyn Fn(usize, usize) + Sync),
 ) -> Result<Value, String> {
     let cfg = model::settings(&settings)?;
+    if cfg["result_type"] != "standardized" { return Err("PLSpredict currently supports standardized indicator preprocessing only".into()); }
+    if !cfg["weight_column"].is_null() { return Err("PLSpredict does not currently support observation weights".into()); }
+    if rows.iter().any(|row| row.len() != columns.len()) {
+        return Err("Dataset row width differs from columns".into());
+    }
     let parsed = model::parse(&spec)?;
     let mut endogenous: Vec<(String, Vec<String>)> = Vec::new();
     for [from, to] in &parsed.paths {
@@ -153,12 +159,13 @@ pub fn run_with_control(
                 .find(|(id, _)| id == iid)
                 .unwrap()
                 .1;
-            if columns.contains(col) {
-                if !needed.contains(col) {
-                    needed.push(col.clone());
-                }
-                inds.push((iid.clone(), col.clone()));
+            if !columns.contains(col) {
+                return Err(format!("Prediction indicator '{iid}' references missing column '{col}'."));
             }
+            if !needed.contains(col) {
+                needed.push(col.clone());
+            }
+            inds.push((iid.clone(), col.clone()));
         }
         groups.push((block.id.clone(), inds));
     }
@@ -173,7 +180,7 @@ pub fn run_with_control(
         .map(model::numeric)
         .filter(|v| !v.is_nan())
         .collect();
-    let clean: Vec<Vec<f64>> = rows
+    let projected: Vec<Vec<f64>> = rows
         .iter()
         .map(|row| {
             positions
@@ -181,7 +188,16 @@ pub fn run_with_control(
                 .map(|&j| model::numeric(&row[j]))
                 .collect::<Vec<_>>()
         })
-        .filter(|r| r.iter().all(|v| !v.is_nan() && !missing_codes.contains(v)))
+        .collect();
+    let has_missing = projected.iter().flatten().any(|v| !v.is_finite() || missing_codes.contains(v));
+    if has_missing && cfg["missing_treatment"] == "none" {
+        return Err("Missing values found in prediction indicators; choose complete-case deletion or provide complete data.".into());
+    }
+    if has_missing && cfg["missing_treatment"] == "mean" {
+        return Err("PLSpredict does not yet support mean replacement without cross-validation leakage; choose complete-case deletion or provide complete data.".into());
+    }
+    let clean: Vec<Vec<f64>> = projected.into_iter()
+        .filter(|r| r.iter().all(|v| v.is_finite() && !missing_codes.contains(v)))
         .collect();
     let n = clean.len();
     if n < 30 {
@@ -231,6 +247,9 @@ pub fn run_with_control(
                 .collect();
             let result =
                 pipeline::run_without_fit(needed.clone(), training, spec.clone(), cfg.clone())?;
+            if result["converged"] == false || result["results_pls_original"]["converged"] == false {
+                return Err(format!("PLSpredict training model did not converge in fold {}", fold + 1));
+            }
             let mut means = vec![0.0; needed.len()];
             let mut sds = vec![1.0; needed.len()];
             for j in 0..needed.len() {
@@ -271,7 +290,7 @@ pub fn run_with_control(
                     let beta = result["structural"]["path_coefficients"][target][source]
                         .as_f64().ok_or_else(|| format!("Prediction path is unavailable for {source} → {target}"))?;
                     for (i, value) in predicted.iter_mut().enumerate() {
-                        *value += beta * holdout_scores[source][i].as_f64().unwrap_or(0.0);
+                        *value += beta * holdout_scores[source][i].as_f64().ok_or_else(|| format!("Prediction score is unavailable for {source}"))?;
                     }
                 }}
                 let predictor_ids = if options.antecedents == "early" { earliest_antecedents(target, &parsed.paths, &mut HashSet::new())? } else { preds.clone() };
@@ -452,6 +471,16 @@ pub fn compare(columns: Vec<String>, rows: Vec<Vec<Value>>, specs: [Value; 2], s
     let cfg = model::settings(&settings)?;
     let missing: Vec<_> = cfg["missing_codes"].as_array().unwrap().iter().map(model::numeric).filter(|v| v.is_finite()).collect();
     if rows.iter().any(|r| r.len() != columns.len()) { return Err("Dataset row width differs from columns".into()); }
+    let has_missing = rows.iter().any(|row| indices.iter().any(|&i| {
+        let value = model::numeric(&row[i]);
+        !value.is_finite() || missing.contains(&value)
+    }));
+    if has_missing && cfg["missing_treatment"] == "none" {
+        return Err("Missing values found in prediction indicators; choose complete-case deletion or provide complete data.".into());
+    }
+    if has_missing && cfg["missing_treatment"] == "mean" {
+        return Err("PLSpredict does not yet support mean replacement without cross-validation leakage; choose complete-case deletion or provide complete data.".into());
+    }
     let common: Vec<_> = rows.into_iter().filter(|row| indices.iter().all(|&i| { let value = model::numeric(&row[i]); value.is_finite() && !missing.contains(&value) })).collect();
     options.include_case_losses = true;
     let first = run(columns.clone(), common.clone(), specs[0].clone(), settings.clone(), options.clone())?;
@@ -459,7 +488,7 @@ pub fn compare(columns: Vec<String>, rows: Vec<Vec<Value>>, specs: [Value; 2], s
     let losses = |result: &Value| -> Result<Vec<f64>, String> { result["_case_losses"].as_array().ok_or("Missing prediction losses")?.iter().map(|v| v.as_f64().ok_or_else(|| "Invalid prediction loss".to_owned())).collect() };
     let a = losses(&first)?; let b = losses(&second)?;
     let test = cvpat_comparison(&a, &b, options.cvpat_resamples, options.seed, &AtomicBool::new(false))?;
-    Ok(json!({"n_samples":a.len(),"k_folds":options.k_folds,"repetitions":options.repetitions,"antecedents":options.antecedents,"outcome_indicator_groups":outcomes,"comparison":test,"first_indicator_metrics":first["indicator_metrics"],"second_indicator_metrics":second["indicator_metrics"]}))
+    Ok(json!({"n_samples":a.len(),"missing_treatment":cfg["missing_treatment"],"missing_codes":cfg["missing_codes"],"k_folds":options.k_folds,"repetitions":options.repetitions,"antecedents":options.antecedents,"outcome_indicator_groups":outcomes,"comparison":test,"first_indicator_metrics":first["indicator_metrics"],"second_indicator_metrics":second["indicator_metrics"]}))
 }
 
 #[cfg(test)]

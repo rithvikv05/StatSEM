@@ -229,6 +229,8 @@ export const PermutationDialog: React.FC<PermutationDialogProps> = ({
             ? 'casewise'
             : dataSettings.missing_treatment === 'pairwise'
             ? 'pairwise'
+            : dataSettings.missing_treatment === 'none'
+            ? 'none'
             : 'mean',
           consistent,
         },

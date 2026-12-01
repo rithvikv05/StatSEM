@@ -309,6 +309,8 @@ export function plsSettingsFromInitial(initial?: InitialPlsLikeSettings): PlsSet
       ? 'casewise'
       : missingTreatment === 'pairwise'
         ? 'pairwise'
+        : missingTreatment === 'none'
+          ? 'none'
         : 'mean';
   return {
     weightingScheme,

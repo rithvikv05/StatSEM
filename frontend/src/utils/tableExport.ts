@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { isDisplayedNumber } from './number-format';
 
 export interface ExtractedTableData {
   headers: string[];
@@ -6,69 +7,63 @@ export interface ExtractedTableData {
   title?: string;
 }
 
-/** Extract the tables actually displayed for a standalone analysis. */
-export function collectVisibleReportTables(container: Element | null, title: string): Array<{ title: string; headers: string[]; rows: string[][] }> {
+/** Extract tables from one result panel, with nearby headings and clean cells. */
+export function collectVisibleReportTables(container: Element | null, title: string, includeCollapsed = false): Array<{ title: string; subtitle?: string; headers: string[]; rows: string[][] }> {
   if (!container) return [];
-  return Array.from(container.querySelectorAll('table')).filter(table => !table.closest('details:not([open])')).map((table, index, all) => {
-    const section = table.closest('section');
-    const heading = section?.querySelector('h2, h3, h4')?.textContent?.trim();
+  const heading = 'h1, h2, h3, h4, h5, .table-title, [data-table-title]';
+  const tables = Array.from(container.querySelectorAll('table')).filter(table =>
+    !table.closest('[hidden], [data-no-export="true"]') && (includeCollapsed || !table.closest('details:not([open])')));
+  return tables.flatMap((table, index) => {
     const data = extractTableData(table);
-    return { title: heading || (all.length === 1 ? title : `${title} ${index + 1}`), headers: data.headers, rows: data.rows };
+    if (!data.headers.length || !data.rows.length) return [];
+    let label = table.getAttribute('data-report-title') || table.caption?.textContent?.trim();
+    for (let element: Element | null = table; !label && element && element !== container; element = element.parentElement) {
+      if (element.matches('section, details')) label = element.querySelector(heading)?.textContent?.trim();
+      const prev: Element | null = element.previousElementSibling;
+      if (!label) label = (prev?.matches(heading) ? prev : prev?.querySelector(heading))?.textContent?.trim();
+    }
+    const note = [table.previousElementSibling, table.nextElementSibling]
+      .find(element => element?.hasAttribute('data-report-note'))?.textContent?.trim();
+    return [{
+      title: label || (tables.length === 1 ? title : `${title} ${index + 1}`),
+      ...(note ? { subtitle: note } : {}),
+      headers: data.headers,
+      rows: data.rows,
+    }];
   });
 }
 
-/**
- * Extracts clean text matrix from an HTML table element.
- */
-export function extractTableData(table: HTMLTableElement | HTMLElement): ExtractedTableData {
-  const headers: string[] = [];
-  const rows: string[][] = [];
-
-  // Look for direct or nested thead
-  const thead = table.querySelector('thead');
-  if (thead) {
-    const thRows = thead.querySelectorAll('tr');
-    thRows.forEach(tr => {
-      const rowCells: string[] = [];
-      tr.querySelectorAll('th, td').forEach(cell => {
-        // Exclude interactive elements or action buttons
-        if (cell.classList.contains('no-export') || cell.getAttribute('data-no-export') === 'true') return;
-        rowCells.push(cleanCellText(cell));
-      });
-      if (rowCells.length > 0) {
-        if (headers.length === 0) {
-          headers.push(...rowCells);
-        } else {
-          // Sub-header or multi-row header: combine or treat as rows
-          rows.push(rowCells);
-        }
+function expandRows(rows: HTMLTableRowElement[]): string[][] {
+  const grid: string[][] = rows.map(() => []);
+  rows.forEach((row, index) => {
+    let column = 0;
+    for (const cell of Array.from(row.cells)) {
+      if (cell.matches('.no-export, [data-no-export="true"]')) continue;
+      while (grid[index][column] !== undefined) column++;
+      const text = cleanCellText(cell);
+      const rowCount = cell.rowSpan || rows.length - index;
+      for (let r = index; r < Math.min(rows.length, index + rowCount); r++) {
+        for (let c = column; c < column + cell.colSpan; c++) grid[r][c] = text;
       }
-    });
-  }
-
-  // Look for tbody rows
-  const tbody = table.querySelector('tbody') || table;
-  const trElements = tbody.querySelectorAll('tr');
-  trElements.forEach(tr => {
-    // If inside thead, skip (already handled)
-    if (thead && thead.contains(tr)) return;
-
-    const rowCells: string[] = [];
-    tr.querySelectorAll('th, td').forEach(cell => {
-      if (cell.classList.contains('no-export') || cell.getAttribute('data-no-export') === 'true') return;
-      rowCells.push(cleanCellText(cell));
-    });
-
-    if (rowCells.length > 0) {
-      if (headers.length === 0) {
-        headers.push(...rowCells);
-      } else {
-        rows.push(rowCells);
-      }
+      column += cell.colSpan;
     }
   });
+  return grid;
+}
 
-  return { headers, rows };
+/** Flatten grouped headings to one label per column and retain spanning body cells. */
+export function extractTableData(table: HTMLTableElement | HTMLElement): ExtractedTableData {
+  if (table instanceof HTMLTableElement) {
+    const head = Array.from(table.tHead?.rows || []);
+    const body = Array.from(table.rows).filter(row => !head.includes(row));
+    const labels = expandRows(head.length ? head : body.splice(0, 1));
+    const rows = expandRows(body);
+    const width = [...labels, ...rows].reduce((max, row) => Math.max(max, row.length), 0);
+    const headers = Array.from({ length: width }, (_, column) => [...new Set(labels.map(row => row[column]).filter(Boolean))].join(' · '));
+    return { headers, rows: rows.map(row => Array.from({ length: width }, (_, column) => row[column] || '')) };
+  }
+  const nested = table.querySelector('table');
+  return nested ? extractTableData(nested) : { headers: [], rows: [] };
 }
 
 function cleanCellText(cell: Element): string {
@@ -123,7 +118,7 @@ export function formatTableAsHtml(data: ExtractedTableData, title?: string): str
     const bg = i % 2 === 1 ? '#f8fafc' : '#ffffff';
     html += `<tr style="background-color: ${bg}; border-bottom: 1px solid #e2e8f0;">`;
     row.forEach((cell, ci) => {
-      const align = ci === 0 ? 'left' : 'center';
+      const align = ci === 0 && !isDisplayedNumber(cell) ? 'left' : 'center';
       html += `<td style="border: 1px solid #e2e8f0; padding: 6px 12px; text-align: ${align}; font-variant-numeric: tabular-nums;">${escapeHtml(cell)}</td>`;
     });
     html += `</tr>`;
@@ -132,7 +127,7 @@ export function formatTableAsHtml(data: ExtractedTableData, title?: string): str
   return html;
 }
 
-function escapeHtml(text: string): string {
+export function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -186,42 +181,23 @@ export async function copyAllTablesFromContainer(
 ): Promise<{ success: boolean; tableCount: number; rowCount: number }> {
   if (!container) return { success: false, tableCount: 0, rowCount: 0 };
 
-  const tables = container.querySelectorAll('table');
+  const tables = collectVisibleReportTables(container, pageTitle || 'Table');
   if (tables.length === 0) return { success: false, tableCount: 0, rowCount: 0 };
-
-  if (tables.length === 1) {
-    const res = await copyTableToClipboard(tables[0], pageTitle);
-    return { success: res.success, tableCount: 1, rowCount: res.rowCount };
-  }
 
   const tsvSections: string[] = [];
   const htmlSections: string[] = [];
   let totalRows = 0;
 
-  if (pageTitle) {
+  if (pageTitle && tables.length > 1) {
     tsvSections.push(`=== ${pageTitle.toUpperCase()} ===\n`);
     htmlSections.push(`<h2 style="font-family: sans-serif; font-size: 18px; margin-bottom: 12px; color: #0f172a;">${escapeHtml(pageTitle)}</h2>`);
   }
 
-  tables.forEach((table, idx) => {
-    // Try to find a nearby heading or caption
-    const parent = table.closest('.scientific-table-wrap') || table.parentElement;
-    let heading = '';
-    const prevHeader = parent?.previousElementSibling;
-    if (prevHeader && ['H3', 'H4', 'H5', 'DIV'].includes(prevHeader.tagName)) {
-      heading = cleanCellText(prevHeader);
-    } else {
-      const parentTitle = parent?.querySelector('h3, h4, .table-title, .report-header__title');
-      if (parentTitle) heading = cleanCellText(parentTitle);
-    }
-    const tableTitle = heading || `Table ${idx + 1}`;
-    const data = extractTableData(table);
-    totalRows += data.rows.length;
-
-    tsvSections.push(formatTableAsTsv(data, tableTitle));
-    htmlSections.push(formatTableAsHtml(data, tableTitle));
-    htmlSections.push('<br/>');
-  });
+  for (const table of tables) {
+    totalRows += table.rows.length;
+    tsvSections.push(formatTableAsTsv(table, table.title));
+    htmlSections.push(formatTableAsHtml(table, table.title), '<br/>');
+  }
 
   const fullTsv = tsvSections.join('\n\n');
   const fullHtml = htmlSections.join('\n');

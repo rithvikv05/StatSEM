@@ -10,7 +10,7 @@ const host = execFileSync('rustc', ['-vV'], { encoding: 'utf8' })
 if (!host) throw new Error('Could not determine the Rust host target');
 
 execFileSync('cargo', [
-  'build', '--release',
+  'build', '--release', '--locked',
   '--manifest-path', join(backend, 'Cargo.toml'),
   '--target-dir', join(backend, 'target'),
 ], { stdio: 'inherit' });

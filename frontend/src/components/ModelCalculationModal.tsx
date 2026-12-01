@@ -5,7 +5,7 @@ import { PlsSetupTab, DataSetupTab, CalculationTabSlider, type PlsSetupSettings,
 
 export type ModelCalculationSettings = {
   inner_weighting: 'path' | 'factor' | 'centroid';
-  missing_treatment: 'mean' | 'listwise' | 'none';
+  missing_treatment: 'mean' | 'listwise' | 'none' | 'pairwise';
   max_iter: number;
   tolerance: number;
   initial_weights?: 'equal' | 'individual';
@@ -108,9 +108,9 @@ export function ModelCalculationModal({
 
   const handleDataChange = (next: DataSetupSettings) => {
     // Map 'casewise' to 'listwise' for backend compatibility
-    const missingTreatment = (next.missing_treatment === 'casewise' || next.missing_treatment === 'pairwise')
+    const missingTreatment = next.missing_treatment === 'casewise'
       ? 'listwise'
-      : (next.missing_treatment as 'mean' | 'listwise' | 'none');
+      : (next.missing_treatment as ModelCalculationSettings['missing_treatment']);
 
     // If a DataGroup was chosen, derive data_filter if it has a simple single term
     let dataFilter = next.data_filter;
@@ -137,7 +137,7 @@ export function ModelCalculationModal({
       <div className="modal calculation-dialog" role="dialog" aria-modal="true" aria-labelledby="model-calculation-title" style={{ maxWidth: 540, width: '92vw' }}>
         <div className="modal__header">
           <h2 className="modal__title" id="model-calculation-title" style={{ margin: 0, fontSize: '18px', fontWeight: 600 }}>
-            {consistent ? 'Consistent PLS-SEM (PLSc)' : 'PLS-SEM Algorithm'}
+            {consistent ? 'Consistent PLS-SEM (PLSc)' : 'PLS-SEM model fit'}
           </h2>
           <button className="calculation-close" aria-label="Close" onClick={onClose}>
             ×

@@ -86,16 +86,15 @@ fn pipeline_fit_and_advanced_outputs_preserve_full_precision() {
     let d_uls = res["fit"]["saturated_model"]["d_uls"]
         .as_f64()
         .expect("fit d_uls missing");
-    let d_g = res["fit"]["saturated_model"]["d_g"]
-        .as_f64()
-        .expect("fit d_g missing");
+    // The fixture has ten indicators generated from four independent inputs,
+    // so the empirical correlation matrix is singular and d_G is undefined.
+    assert!(res["fit"]["saturated_model"]["d_g"].is_null());
     let rms_theta = res["fit"]["rms_theta"]
         .as_f64()
         .expect("fit rms_theta missing");
     let gof = res["fit"]["gof"]["gof"].as_f64().expect("fit gof missing");
     assert!(has_more_than_4_decimals(srmr), "SRMR was truncated: {srmr}");
     assert!(has_more_than_4_decimals(d_uls), "d_ULS was truncated: {d_uls}");
-    assert!(has_more_than_4_decimals(d_g), "d_G was truncated: {d_g}");
     assert!(
         has_more_than_4_decimals(rms_theta),
         "RMS_theta was truncated: {rms_theta}"

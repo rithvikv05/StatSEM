@@ -175,7 +175,7 @@ export const BootstrapModal: React.FC<BootstrapModalProps> = ({
         individual_initial_weights: plsSetup.individual_initial_weights,
         max_iter: plsSetup.max_iter,
         tolerance: plsSetup.tolerance,
-        missing_treatment: dataSetup.missing_treatment === 'casewise' || dataSetup.missing_treatment === 'pairwise'
+        missing_treatment: dataSetup.missing_treatment === 'casewise'
           ? 'listwise'
           : (dataSetup.missing_treatment as any),
         data_filter: effectiveFilter,
@@ -335,7 +335,7 @@ export const BootstrapModal: React.FC<BootstrapModalProps> = ({
       >
         <div className="modal__header">
           <h2 className="modal__title" id="bootstrap-title" style={{ margin: 0, fontSize: '18px', fontWeight: 600 }}>
-            {consistent ? 'Consistent Bootstrapping (PLSc)' : 'Bootstrapping'}
+            {consistent ? 'Consistent bootstrapping (PLSc)' : 'Bootstrapping'}
           </h2>
           {stage !== 'running' && (
             <button className="calculation-close" aria-label="Close" onClick={onClose}>

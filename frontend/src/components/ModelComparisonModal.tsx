@@ -32,6 +32,7 @@ export const ModelComparisonModal: React.FC<ModelComparisonModalProps> = ({
   const [folds, setFolds] = useState(10);
   const [repetitions, setRepetitions] = useState(10);
   const [antecedents, setAntecedents] = useState<'direct' | 'early'>('direct');
+  const [missingTreatment, setMissingTreatment] = useState<'none' | 'listwise'>('listwise');
   const [prediction, setPrediction] = useState<any>(null);
   const [predictionError, setPredictionError] = useState('');
   const [predicting, setPredicting] = useState(false);
@@ -87,7 +88,7 @@ export const ModelComparisonModal: React.FC<ModelComparisonModalProps> = ({
     };
   }, [isOpen, projectPath, initialSnapshotId]);
 
-  useEffect(() => { setPrediction(null); setPredictionError(''); }, [selectedIds, datasetId, folds, repetitions, antecedents]);
+  useEffect(() => { setPrediction(null); setPredictionError(''); }, [selectedIds, datasetId, folds, repetitions, antecedents, missingTreatment]);
 
   // Toggle snapshot selection
   const handleToggleSnapshot = async (id: string) => {
@@ -222,7 +223,7 @@ export const ModelComparisonModal: React.FC<ModelComparisonModalProps> = ({
     if (selectedIds.length !== 2 || !datasetId || folds < 2 || repetitions < 1) return;
     setPredicting(true); setPredictionError(''); setPrediction(null);
     try {
-      const result = await api.predictionComparison({ projectPath, datasetId, snapshotIds: selectedIds, folds, repetitions, antecedents, seed: 42, resamples: 500 });
+      const result = await api.predictionComparison({ projectPath, datasetId, snapshotIds: selectedIds, folds, repetitions, antecedents, missingTreatment, seed: 42, resamples: 500 });
       if (result.error) throw new Error(result.error);
       setPrediction(result.results);
     } catch (error) { setPredictionError(error instanceof Error ? error.message : 'Prediction comparison failed'); }
@@ -367,6 +368,7 @@ export const ModelComparisonModal: React.FC<ModelComparisonModalProps> = ({
               <label className="modal__field"><span className="modal__label">Folds</span><input className="modal__input" type="number" min="2" value={folds} onChange={e => setFolds(Number(e.target.value))} disabled={predicting}/></label>
               <label className="modal__field"><span className="modal__label">Repetitions</span><input className="modal__input" type="number" min="1" value={repetitions} onChange={e => setRepetitions(Number(e.target.value))} disabled={predicting}/></label>
               <label className="modal__field"><span className="modal__label">Prediction inputs</span><select className="modal__input" value={antecedents} onChange={e => setAntecedents(e.target.value as 'direct' | 'early')} disabled={predicting}><option value="direct">Direct antecedents</option><option value="early">Earliest antecedents</option></select></label>
+              <label className="modal__field"><span className="modal__label">Missing data</span><select className="modal__input" value={missingTreatment} onChange={e => setMissingTreatment(e.target.value as 'none' | 'listwise')} disabled={predicting}><option value="listwise">Complete cases for both models</option><option value="none">Require complete data</option></select></label>
               <button className="modal__btn-create" disabled={predicting || selectedIds.length !== 2 || !datasetId || !Number.isInteger(folds) || folds < 2 || !Number.isInteger(repetitions) || repetitions < 1} onClick={() => void comparePrediction()}>{predicting ? 'Comparing…' : 'Compare predictions'}</button>
             </div>
             {predictionError && <p role="alert" className="calculation-error">{predictionError}</p>}

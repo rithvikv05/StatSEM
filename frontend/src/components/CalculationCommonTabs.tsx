@@ -183,6 +183,7 @@ interface DataSetupTabProps {
   datasetHeaders?: string[];
   hideWeightingVector?: boolean;
   hideDataGroups?: boolean;
+  completeCasesOnly?: boolean;
 }
 
 export const DataSetupTab: React.FC<DataSetupTabProps> = ({
@@ -192,6 +193,7 @@ export const DataSetupTab: React.FC<DataSetupTabProps> = ({
   datasetHeaders = [],
   hideWeightingVector = false,
   hideDataGroups = false,
+  completeCasesOnly = false,
 }) => {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
@@ -202,10 +204,10 @@ export const DataSetupTab: React.FC<DataSetupTabProps> = ({
           value={settings.missing_treatment}
           onChange={e => onChange({ ...settings, missing_treatment: e.target.value as DataSetupSettings['missing_treatment'] })}
         >
-          <option value="none">None (require complete data)</option>
-          <option value="mean">Mean replacement</option>
-          <option value="casewise">Casewise deletion (Listwise)</option>
-          <option value="pairwise">Pairwise deletion</option>
+          {!completeCasesOnly && <option value="none">None (require complete data)</option>}
+          {!completeCasesOnly && <option value="mean">Mean replacement</option>}
+          <option value="casewise">{completeCasesOnly ? 'Complete cases per construct' : 'Casewise deletion (Listwise)'}</option>
+          <option value="pairwise" disabled>Pairwise deletion (not available)</option>
         </select>
       </label>
 

@@ -1,8 +1,20 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useStore } from '../store';
 import { api } from '../utils/api';
 import WorkspaceModal from './WorkspaceModal';
+import { SearchAction } from './SearchAction';
 import { startWindowDrag } from '../utils/window-drag';
+
+const workspaceNameSegmenter = typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : undefined;
+
+function workspaceNameLabel(name: string) {
+  const characters = workspaceNameSegmenter
+    ? Array.from(workspaceNameSegmenter.segment(name), part => part.segment)
+    : Array.from(name);
+  return characters.length > 12 ? `${characters.slice(0, 12).join('')}…` : name;
+}
 
 interface AppSidebarProps {
   activeNav?: 'workspace' | 'archive' | 'docs' | 'samples' | 'feedback' | 'changelog';
@@ -31,6 +43,24 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({ activeNav }) => {
   const [workspaceQuery, setWorkspaceQuery] = useState('');
   const [editingWsId, setEditingWsId] = useState<string | null>(null);
   const [editWsName, setEditWsName] = useState('');
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const canPreview = isSidebarCollapsed && !settings.lockExpandedSidebar && settings.sidebarPosition !== 'hidden';
+  const preview = canPreview && isPreviewOpen;
+  const compact = isSidebarCollapsed && !preview;
+
+  useEffect(() => {
+    if (!preview) return;
+    const dismiss = () => setIsPreviewOpen(false);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') dismiss();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('blur', dismiss);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('blur', dismiss);
+    };
+  }, [preview]);
 
   const handleExportWorkspace = async (ws: { id: string; name: string; path?: string }) => {
     if (!ws.path) {
@@ -86,101 +116,84 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({ activeNav }) => {
 
   return (
     <>
-      <aside className={`sidebar ${isSidebarCollapsed ? 'collapsed' : ''}`} id="sidebar" data-window-drag-surface onMouseDown={startWindowDrag}>
+      <aside
+        className={`sidebar${isSidebarCollapsed ? ' sidebar--rail' : ''}${compact ? ' collapsed' : ''}${preview ? ' sidebar--preview' : ''}`}
+        id="sidebar"
+        data-window-drag-surface
+        onMouseDown={startWindowDrag}
+        onPointerLeave={() => setIsPreviewOpen(false)}
+        onPointerCancel={() => setIsPreviewOpen(false)}
+      >
+        <div className="sidebar__panel" data-window-drag-surface>
         <div className="sidebar__top" data-window-drag-surface>
           <div className="sidebar-ws-container" data-window-drag-surface>
-            <div className="sidebar-header" style={{ paddingBottom: '10px', borderBottom: 'none' }}>
-              {isWorkspaceSearchOpen ? (
-                <div className="inline-search-wrap">
-                  <input
-                    autoFocus
-                    className="sidebar-inline-search"
-                    value={workspaceQuery}
-                    onChange={(e) => setWorkspaceQuery(e.target.value)}
-                    onBlur={() => {
-                      if (!workspaceQuery) setIsWorkspaceSearchOpen(false);
-                    }}
-                    placeholder="Filter…"
-                  />
-                  {workspaceQuery && (
-                    <button
-                      className="inline-search-clear"
-                      type="button"
-                      aria-label="Clear workspace search"
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => setWorkspaceQuery('')}
-                    >
-                      ×
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <span className="sidebar-header__label">Workspaces</span>
-              )}
-              <div className="sidebar-header__actions">
-                <button
-                  className={`icon-btn icon-btn--sm ${isWorkspaceSearchOpen ? 'active' : ''}`}
-                  title="Search workspaces"
-                  type="button"
-                  onClick={() => {
-                    if (isSidebarCollapsed) {
-                      // Expand sidebar first, then open search
-                      toggleSidebar();
-                      setTimeout(() => setIsWorkspaceSearchOpen(true), 150);
-                    } else {
-                      setIsWorkspaceSearchOpen((open) => !open);
-                      if (isWorkspaceSearchOpen) setWorkspaceQuery('');
-                    }
-                  }}
-                >
-                  <span className="material-symbols-outlined">search</span>
-                </button>
-                <button
-                  className="sidebar-create-folder-btn"
-                  title="Create Workspace"
-                  type="button"
-                  onClick={() => setIsWorkspaceModalOpen(true)}
-                >
-                  <svg
-                    fill="none"
-                    stroke="currentColor"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth="2"
-                    viewBox="0 0 24 24"
-                  >
-                    <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"></path>
-                    <line x1="12" x2="12" y1="10" y2="16"></line>
-                    <line x1="9" x2="15" y1="13" y2="13"></line>
-                  </svg>
-                </button>
-                <button
-                  className={`icon-btn icon-btn--sm ${settings.lockExpandedSidebar ? 'sidebar-locked-btn' : ''}`}
-                  id="sidebar-collapse-btn"
-                  title={
-                    settings.lockExpandedSidebar
-                      ? "Sidebar is locked expanded (Click to unlock)"
-                      : isSidebarCollapsed
-                      ? "Expand sidebar"
-                      : "Collapse sidebar"
+            <div className="sidebar-header">
+              <button
+                className={`icon-btn icon-btn--sm ${settings.lockExpandedSidebar ? 'sidebar-locked-btn' : ''}`}
+                id="sidebar-collapse-btn"
+                title={
+                  settings.lockExpandedSidebar
+                    ? "Sidebar is locked expanded (Click to unlock)"
+                    : isSidebarCollapsed
+                      ? 'Expand sidebar'
+                      : 'Collapse sidebar'
+                }
+                type="button"
+                aria-expanded={!compact}
+                onPointerEnter={(event) => {
+                  if (
+                    canPreview && event.pointerType === 'mouse' && event.buttons === 0
+                    && !document.querySelector('.modal-overlay.active, dialog[open]')
+                  ) {
+                    setIsPreviewOpen(true);
                   }
-                  type="button"
-                  onClick={() => {
-                    if (settings.lockExpandedSidebar) {
-                      updateSettings({ lockExpandedSidebar: false });
-                    } else {
-                      toggleSidebar();
-                    }
-                  }}
-                >
-                  <span className="material-symbols-outlined">
-                    {settings.lockExpandedSidebar ? 'lock' : 'left_panel_close'}
-                  </span>
-                </button>
+                }}
+                onClick={() => {
+                  setIsPreviewOpen(false);
+                  if (settings.lockExpandedSidebar) {
+                    updateSettings({ lockExpandedSidebar: false });
+                  } else {
+                    toggleSidebar();
+                  }
+                }}
+              >
+                <span className="material-symbols-outlined" aria-hidden="true">
+                  {settings.lockExpandedSidebar ? 'lock' : 'left_panel_close'}
+                </span>
+              </button>
+              <div className="sidebar-header__content">
+                {isWorkspaceSearchOpen ? (
+                  <div className="inline-search-wrap" inert={compact}>
+                    <input
+                      autoFocus
+                      className="sidebar-inline-search"
+                      value={workspaceQuery}
+                      onChange={(e) => setWorkspaceQuery(e.target.value)}
+                      onKeyDown={event => { if (event.key === 'Escape') { setWorkspaceQuery(''); setIsWorkspaceSearchOpen(false); } }}
+                      onBlur={event => {
+                        if (!workspaceQuery && !event.relatedTarget?.matches('[data-search-action]')) setIsWorkspaceSearchOpen(false);
+                      }}
+                      placeholder="Filter…"
+                    />
+                  </div>
+                ) : (
+                  <span className="sidebar-header__label">Workspaces</span>
+                )}
               </div>
+              <SearchAction
+                className={`icon-btn icon-btn--sm sidebar-search-btn ${isWorkspaceSearchOpen ? 'active' : ''}`}
+                active={isWorkspaceSearchOpen}
+                label="Search workspaces"
+                tabIndex={compact ? -1 : 0}
+                aria-hidden={compact || undefined}
+                onClick={() => {
+                  setIsWorkspaceSearchOpen((open) => !open);
+                  if (isWorkspaceSearchOpen) setWorkspaceQuery('');
+                }}
+              />
             </div>
 
-            <div id="sidebar-ws-list" data-window-drag-surface style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+            <div id="sidebar-ws-list" inert={compact} data-window-drag-surface style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
               {filteredWorkspaces.map((ws) => (
                 <div
                   key={ws.id}
@@ -266,10 +279,10 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({ activeNav }) => {
                   style={{ cursor: 'pointer' }}
                   title={ws.isPinned ? `[Pinned] ${ws.name}` : ws.name}
                 >
-                  <span className="sidebar-item__left" style={{ width: '100%', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <span className="sidebar-item__left sidebar-ws-entry">
                     <span style={{ display: 'flex', alignItems: 'center', gap: '8px', overflow: 'hidden', minWidth: 0, flex: 1 }}>
                       <span className="material-symbols-outlined" style={ws.isPinned ? { color: 'var(--color-accent)' } : undefined}>
-                        {ws.isPinned && isSidebarCollapsed ? 'push_pin' : 'folder'}
+                        folder
                       </span>
                       {editingWsId === ws.id ? (
                         <input
@@ -287,45 +300,57 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({ activeNav }) => {
                           onClick={(e) => e.stopPropagation()}
                         />
                       ) : (
-                        <span className="truncate">{ws.name}</span>
+                        <span className="truncate">{workspaceNameLabel(ws.name)}</span>
                       )}
                     </span>
-                    {!isSidebarCollapsed && (
-                      <span className="sidebar-ws-actions" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', marginLeft: 'auto', flexShrink: 0 }}>
-                        <button
-                          type="button"
-                          className="sidebar-ws-pin-btn"
-                          title="Archive workspace"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            archiveWorkspace(ws.id);
-                          }}
-                        >
-                          <span className="material-symbols-outlined" style={{ fontSize: '13px' }}>
-                            inventory_2
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          className={`sidebar-ws-pin-btn ${ws.isPinned ? 'active' : ''}`}
-                          title={ws.isPinned ? "Unpin workspace" : "Pin workspace to top"}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            togglePinWorkspace(ws.id);
-                          }}
-                        >
-                          <span className="material-symbols-outlined" style={{ fontSize: '13px' }}>
-                            push_pin
-                          </span>
-                        </button>
-                      </span>
-                    )}
+                    <span className="sidebar-ws-actions">
+                      <button
+                        type="button"
+                        className="sidebar-ws-pin-btn sidebar-ws-archive-btn"
+                        title="Archive workspace"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          archiveWorkspace(ws.id);
+                        }}
+                      >
+                        <span className="material-symbols-outlined" style={{ fontSize: '13px' }}>
+                          inventory_2
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`sidebar-ws-pin-btn ${ws.isPinned ? 'active' : ''}`}
+                        title={ws.isPinned ? "Unpin workspace" : "Pin workspace to top"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          togglePinWorkspace(ws.id);
+                        }}
+                      >
+                        <span className="material-symbols-outlined" style={{ fontSize: '13px' }}>
+                          push_pin
+                        </span>
+                      </button>
+                    </span>
                   </span>
                 </div>
               ))}
               {isWorkspaceSearchOpen && workspaceQuery && filteredWorkspaces.length === 0 && (
                 <span className="inline-search-empty">No workspaces found</span>
               )}
+              <button
+                className="sidebar-item sidebar-create-folder-btn"
+                title="Create workspace"
+                type="button"
+                onClick={() => {
+                  setIsPreviewOpen(false);
+                  setIsWorkspaceModalOpen(true);
+                }}
+              >
+                <span className="sidebar-item__left">
+                  <span className="material-symbols-outlined" aria-hidden="true">create_new_folder</span>
+                  <span>New workspace</span>
+                </span>
+              </button>
             </div>
           </div>
         </div>
@@ -379,6 +404,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({ activeNav }) => {
               <span className="truncate">Feedback &amp; Reports</span>
             </span>
           </button>
+        </div>
         </div>
       </aside>
 

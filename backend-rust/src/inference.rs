@@ -2,13 +2,10 @@
 use crate::stats;
 use serde_json::{json, Value};
 
-extern "C" {
-    fn erfc(x: f64) -> f64;
-    fn lgamma(x: f64) -> f64;
-}
+use libm::{erfc, lgamma};
+
 pub fn normal_cdf(x: f64) -> f64 {
-    // SAFETY: libm functions accept every f64 value and retain no pointers.
-    unsafe { 0.5 * erfc(-x / std::f64::consts::SQRT_2) }
+    0.5 * erfc(-x / std::f64::consts::SQRT_2)
 }
 
 #[cfg(test)]
@@ -17,6 +14,10 @@ mod tail_precision_tests {
     fn normal_and_student_t_tails_retain_small_probabilities() {
         let normal = 2.0 * super::normal_cdf(-10.0);
         assert!((normal - 1.5239706048321e-23).abs() < 1e-35);
+        // Reference values from R pt(t, df = 1000).
+        for (t, reference) in [(-10.0, 8.3353514793000405e-23), (-20.0, 2.031144249762492e-75)] {
+            assert!((super::student_t_cdf(t, 1000.0) / reference - 1.0).abs() < 1e-11);
+        }
         let student = 2.0 * super::student_t_cdf(-100.0, 20.0);
         assert!(student > 0.0 && student < 1e-20);
     }
@@ -52,7 +53,7 @@ pub fn normal_ppf(p: f64) -> f64 {
         result
     }
 }
-fn beta_fraction(a: f64, b: f64, x: f64) -> f64 {
+pub(crate) fn beta_fraction(a: f64, b: f64, x: f64) -> f64 {
     let qab = a + b;
     let qap = a + 1.0;
     let qam = a - 1.0;
@@ -99,7 +100,6 @@ pub fn regularized_beta(a: f64, b: f64, x: f64) -> f64 {
     if x == 0.0 || x == 1.0 {
         return x;
     }
-    // SAFETY: positive gamma arguments, scalar libm function.
     let half_partner = if a == 0.5 {
         b
     } else if b == 0.5 {
@@ -115,7 +115,7 @@ pub fn regularized_beta(a: f64, b: f64, x: f64) -> f64 {
             + 1.0 / (640.0 * z.powi(5))
             - 17.0 / (14336.0 * z.powi(7))
     } else {
-        unsafe { lgamma(a) + lgamma(b) - lgamma(a + b) }
+        lgamma(a) + lgamma(b) - lgamma(a + b)
     };
     let front = (a * x.ln() + b * (-x).ln_1p() - log_beta).exp();
     if x < (a + 1.0) / (a + b + 2.0) {
@@ -125,13 +125,13 @@ pub fn regularized_beta(a: f64, b: f64, x: f64) -> f64 {
     }
 }
 pub fn student_t_cdf(t: f64, df: f64) -> f64 {
-    if df <= 0.0 || t.is_nan() {
+    if df <= 0.0 || df.is_nan() || t.is_nan() {
         return f64::NAN;
     }
     if t == 0.0 {
         return 0.5;
     }
-    if t.abs() <= df.sqrt() {
+    if t.abs() <= 1.0 && t.abs() <= df.sqrt() {
         let central = 0.5 * regularized_beta(0.5, df / 2.0, t * t / (df + t * t));
         if t > 0.0 {
             0.5 + central

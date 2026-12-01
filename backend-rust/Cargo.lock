@@ -841,6 +841,8 @@ name = "statsem-engine"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "libm",
+ "nalgebra 0.33.3",
  "normality",
  "serde",
  "serde_json",

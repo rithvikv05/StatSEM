@@ -9,19 +9,72 @@ let components;
 before(async () => {
   globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
   globalThis.window = { fetch: globalThis.fetch, localStorage: globalThis.localStorage, atob: globalThis.atob, btoa: globalThis.btoa };
-  server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'error' });
+  // The sidebar imports desktop file readers that cannot run in SSR.
+  server = await createServer({
+    server: {middlewareMode:true}, appType:'custom', logLevel:'error',
+    plugins:[{name:'planner-test-sidebar',enforce:'pre',
+      resolveId(id, importer) {
+        if (id === '../components/AppSidebar' && importer?.endsWith('/PowerPlanner.tsx')) return '\0test-sidebar';
+      },
+      load(id) { if (id === '\0test-sidebar') return 'export default function Sidebar() {return null}'; },
+    }],
+  });
   components = Object.assign({}, ...await Promise.all([
-    'ResultsNavigation', 'CalculationMenu', 'ModelFitResults', 'SpecificIndirectResults', 'RunDetails', 'ModerationDetails', 'AdvancedResultPanels', 'InlineAnalysisResults', 'StandaloneAnalysisResults', 'BootstrapInference', 'CollinearityResults', 'DatasetStatistics',
+    'ConnectionAppearance', 'NodeAppearance', 'ResultsNavigation', 'CalculationMenu', 'AnalysisModal', 'PowerAnalysisSelect', 'ModelFitResults', 'SpecificIndirectResults', 'RunDetails', 'ModerationDetails', 'AdvancedResultPanels', 'InlineAnalysisResults', 'StandaloneAnalysisResults', 'PathTemplateModal', 'BootstrapInference', 'HypothesisTestingPanel', 'CollinearityResults', 'DatasetStatistics',
   ].map(name => server.ssrLoadModule(`/src/components/${name}.tsx`))));
   Object.assign(components, await server.ssrLoadModule('/src/utils/result-search.ts'));
   Object.assign(components, await server.ssrLoadModule('/src/utils/window-drag.ts'));
   Object.assign(components, await server.ssrLoadModule('/src/utils/diagram-export.ts'));
   Object.assign(components, await server.ssrLoadModule('/src/utils/indicator-visibility.ts'));
+  Object.assign(components, await server.ssrLoadModule('/src/utils/canvas-note-layout.js'));
+  Object.assign(components, await server.ssrLoadModule('/src/utils/connection-geometry.js'));
   Object.assign(components, await server.ssrLoadModule('/src/utils/reportGenerator.ts'));
+  Object.assign(components, await server.ssrLoadModule('/src/utils/reportHtml.ts'));
 });
 after(async () => { await server?.close(); });
 
 const render = (component, props) => renderToStaticMarkup(React.createElement(component, props));
+
+test('study planner offers all supported power analysis modes', () => {
+  const html = render(components.PowerAnalysisSelect, { value: 'a_priori', onChange() {} });
+  for (const label of ['A priori', 'Post hoc', 'Sensitivity', 'Criterion', 'Compromise']) assert.ok(html.includes(label), label);
+});
+
+test('higher-order and invariance panels do not fabricate missing results', () => {
+  const hcm = render(components.AdvancedResultPanels, { activeTab: 'hcm', results: {}, analysisResults: { hcm: { evaluation: {}, loc_ids: [] } } });
+  assert.doesNotMatch(hcm, /0\.815|0\.898|0\.774/);
+  const micom = render(components.AdvancedResultPanels, { activeTab: 'micom', results: {}, analysisResults: { micom: { step2_compositional: [{ construct: 'X' }], step3_equality: [{ construct: 'X' }] } } });
+  assert.match(micom, /Not available/);
+  assert.doesNotMatch(micom, /Partial Measurement Invariance|\[-0\.2|\[-0\.3|confirmed/);
+});
+
+test('missing fit and mediation inference do not imply significance', () => {
+  const fit = render(components.AdvancedResultPanels, { activeTab: 'model_fit', results: { fit: { saturated_model: { srmr: null }, estimated_model: { srmr: null }, rms_theta: null } } });
+  assert.match(fit, /Not available/);
+  assert.doesNotMatch(fit, /Good Fit|Below reference/);
+  const mediation = render(components.AdvancedResultPanels, { activeTab: 'mediation', results: {}, analysisResults: { mediation: { source: 'X', target: 'Y', direct_effect: {}, indirect_effect: {}, total_effect: {} } } });
+  assert.match(mediation, /Not available/);
+  assert.doesNotMatch(mediation, /Complementary Mediation|\*\*\*|0\.0000%/);
+});
+
+test('experimental ordinal and segmentation output shows limits and estimates', () => {
+  const ordinal = render(components.StandaloneAnalysisResults, { id: 'ordinal_pls', data: { limitations: ['Bootstrap requires a separate run'], diagnostics: [], converged: true, structural: { path_coefficients: { B: { A: 0.35 } } }, measurement: { outer_weights: { A: { x: 1 } }, outer_loadings: { A: { x: 0.9 } } } } });
+  assert.match(ordinal, /Bootstrap requires a separate run/);
+  assert.match(ordinal, /0\.3500/);
+  const mixture = render(components.StandaloneAnalysisResults, { id: 'experimental_fimix', data: { warnings: ['Experimental fixed-score mixture'], proportions: [0.5, 0.5], equation_names: ['Y'], predictor_names: [['X']], coefficients: [[[0, 0.4]], [[0, -0.3]]], assignments: [1], posterior: [[0.8, 0.2]] } });
+  assert.match(mixture, /Experimental fixed-score mixture/);
+  assert.match(mixture, /0\.4000/);
+  assert.match(mixture, /0\.8000/);
+});
+
+test('experimental calculation setup discloses its scope', () => {
+  const common = { isOpen: true, projectPath: '/test.pls', modelId: 'default', onComplete() {}, onClose() {}, spec: { constructs: [{ id: 'A', name: 'A', indicators: ['x'] }], indicators: [{ id: 'x', column: 'x' }], paths: [] }, datasetHeaders: ['x'], datasetRows: [[1]] };
+  const ordinal = render(components.AnalysisModal, { ...common, analysisType: 'ordinal_pls' });
+  assert.match(ordinal, /Select ordinal indicators/);
+  assert.match(ordinal, /under validation/);
+  const pos = render(components.AnalysisModal, { ...common, analysisType: 'experimental_pos' });
+  assert.match(pos, /not the complete published PLS-POS procedure/);
+});
 
 test('indicator visibility toggles without deleting items or leaving hidden indicators selected', () => {
   const nodes = [{ id: 'latent', isLatent: true }, { id: 'i1', parentId: 'latent', isLatent: false }, { id: 'i2', parentId: 'latent', isLatent: false }, { id: 'other', isLatent: true }];
@@ -102,6 +155,7 @@ test('results navigation keeps core output and leaves advanced analyses out of t
   const html = render(components.ResultsNavigation, { activeTab: 'path_coefficients', onSelect() {}, hasRunDetails: true, hasSpecificIndirect: true });
   assert.match(html, /Path coefficients/);
   assert.match(html, /Specific indirect effects/);
+  for (const heading of ['Structural relationships', 'Measurement quality', 'Mediation', 'Model diagnostics']) assert.ok(html.includes(heading), heading);
   assert.match(html, /Run details/);
   assert.doesNotMatch(html, /Advanced Analyses|FIMIX|Gaussian Copula/);
   assert.match(html, /aria-current="page"/);
@@ -123,6 +177,16 @@ test('calculation navigation only shows sections belonging to the selected resul
   const permutation = render(components.ResultsNavigation, { activeTab: 'path_coefficients__permutation_test', onSelect() {}, isMga: true, hasMicom: true, mgaAvailable: ['path_coefficients'] });
   assert.match(permutation, /Permutation test/);
   assert.doesNotMatch(permutation, /Total effects|Outer loadings|Bootstrap MGA|Confidence intervals/);
+});
+
+test('result headers show the active calculation before the saved list loads', () => {
+  for (const [id, label] of [['pls', 'PLS-SEM'], ['_saved_consistent_pls', 'Consistent PLS-SEM'], ['cbsem', 'CB-SEM'], ['gsca', 'GSCA']]) {
+    const props = { activeTab: 'path_coefficients', activeCalculation: id, onSelect() {} };
+    const pending = render(components.ResultsNavigation, props);
+    const ready = render(components.ResultsNavigation, { ...props, savedCalculations: [id] });
+    assert.match(pending, new RegExp(`class="workbench-picker__trigger" disabled=""><span>${label}</span>`));
+    assert.match(ready, new RegExp(`aria-label="Select saved calculation"><span>${label}</span>`));
+  }
 });
 
 test('run details use the same separated navigation for standard and MGA results', () => {
@@ -203,6 +267,28 @@ test('model check and moderation tables have separate navigation and data', () =
   assert.doesNotMatch(indirect, /Conditional direct effects/);
 });
 
+test('bootstrap hypothesis reporting uses the run settings and leaves undefined p-values unavailable', () => {
+  const results = {
+    sample_size: 120,
+    significance: {
+      actual_samples: 80,
+      settings: { significance_level: 0.1, tails: 'one', direction: 'negative', ci_method: 'percentile' },
+      paths: [
+        { from: 'A', to: 'B', original: -0.3, p_value: 0.08, ci_low: -0.7, ci_high: -0.1 },
+        { from: 'C', to: 'B', original: -0.5, p_value: null },
+      ],
+    },
+  };
+  const html = render(components.HypothesisTestingPanel, { results });
+  assert.match(html, /80% percentile CI/);
+  assert.match(html, /Bootstrap resamples used = 80/);
+  assert.match(html, /one-sided negative test/);
+  assert.match(html, /Unavailable/);
+  assert.doesNotMatch(html, /5,000|95% BCa CI/);
+  const inference = render(components.BootstrapInference, { results, section: 'paths', constructName: id => id, indicatorName: id => id });
+  assert.match(inference, /80% CI/);
+});
+
 test('dataset statistics provides normality and group tests without adding a separate page', () => {
   const dataset = { filename: 'Example', variables: [{ name: 'score', type: 'numeric' }, { name: 'group', type: 'numeric' }], rows: [[1, 1], [2, 2]] };
   const html = render(components.DatasetStatistics, { dataset });
@@ -243,8 +329,10 @@ test('result and calculation search matches labels and identifiers without case 
 test('calculation menu contains only the requested supported analyses', () => {
   const html = render(components.CalculationMenu, { onSelect() {} });
   assert.doesNotMatch(html, /<details|Search calculations|disabled/);
-  for (const label of ['PLS-SEM', 'Bootstrapping', 'Consistent PLS-SEM', 'PLSpredict', 'IPMA', 'Tetrad', 'Bootstrap MGA']) assert.ok(html.includes(label), label);
-  assert.doesNotMatch(html, /FIMIX|POS|segmentation|Blindfolding|Mediation|Measurement invariance|Omnibus|endogeneity|Sample size|redundancy|Model fit/i);
+  for (const heading of ['Fit the model', 'Test effects', 'Compare groups', 'Evaluate prediction', 'Check measurement', 'Explore components', 'Prioritize drivers', 'Explore experimental methods']) assert.ok(html.includes(heading), heading);
+  for (const label of ['Run PLS-SEM', 'Run bootstrapping', 'Run consistent PLS-SEM', 'Run PLSpredict / CVPAT', 'Run importance-performance map analysis (IPMA)', 'Run confirmatory tetrad analysis (CTA)', 'Run principal component analysis (PCA)', 'Run bootstrap MGA']) assert.ok(html.includes(label), label);
+  for (const label of ['Ordinal PLS (experimental)', 'Ordinal bootstrap (experimental)', 'FIMIX prototype (experimental)', 'POS prototype (experimental)']) assert.ok(html.includes(label), label);
+  assert.doesNotMatch(html, /Blindfolding|Mediation|Measurement invariance|Omnibus|endogeneity|Sample size|redundancy|Model fit/i);
 });
 
 test('model fit reads the native backend’s nested saturated and estimated values', () => {
@@ -352,4 +440,299 @@ test('moderation shows the matching bootstrap inference and exports its tables',
   const sections = components.compileReportData({ modelName: 'Model', plsResults: results }).sections;
   assert.ok(sections.some(section => section.title === 'Moderation: Conditional Direct Effects' && section.rows[0].includes('2.0000e-7')));
   assert.ok(sections.some(section => section.title === 'Moderation: Conditional Indirect Effects' && section.rows[0].includes('0.0120')));
+});
+
+
+test('structural model menus expose their own analysis workflows', () => {
+  const labels = {
+    Regression: ['Linear regression', 'Regression bootstrapping', 'Logistic regression', 'Necessary condition analysis', 'NCA permutation'],
+    'Path Analysis': ['Path analysis', 'Path analysis bootstrapping'],
+    GSCA: ['GSCA bootstrapping'],
+  };
+  for (const [family, expected] of Object.entries(labels)) {
+    const html = render(components.CalculationMenu, { family, onSelect() {} });
+    for (const text of expected) assert.ok(html.includes(text), `${family}: ${text}`);
+    assert.doesNotMatch(html, /consistent PLS-SEM|PLSpredict|CB-SEM multigroup/i);
+  }
+  assert.match(render(components.CalculationMenu, { family: 'PLS-SEM', onSelect() {} }), /Run consistent PLS-SEM/);
+});
+
+test('structural setup and saved reports render method-specific controls and results', () => {
+  const spec = { constructs: [], indicators: [], paths: [] };
+  const setup = (analysisType) => render(components.AnalysisModal, {
+    isOpen: true, analysisType, projectPath: 'study.stsm', spec, onComplete() {}, onClose() {},
+  });
+  assert.match(setup('path_analysis'), /Include control variables/);
+  assert.match(setup('gsca'), /Individual/);
+  assert.match(setup('regression_nca_permutation'), /Bottleneck table steps/);
+  assert.doesNotMatch(setup('logistic_regression'), /Data metric/);
+  const html = render(components.StandaloneAnalysisResults, {
+    id: 'logistic_regression', section: 1,
+    data: { n_samples: 16, dropped_rows: 0, parameters: [{ target: 'Y', term: 'X', estimate: 2.2, odds_ratio: 9 }] },
+  });
+  assert.match(html, /Odds ratio/);
+  assert.match(html, />X</);
+});
+
+test('moderated-mediation templates populate distinct roles and the chosen moderated path', () => {
+  const { pathTemplateLayout } = components;
+  const layout = pathTemplateLayout('secondStage', { X: 'Exposure', Y: 'Outcome', M: 'Process', W: 'Context' });
+  assert.equal(layout.edges.length, 3);
+  assert.equal(layout.nodes.length, 8);
+  assert.equal(layout.moderatingEffects[0].source, 'path-template-M');
+  assert.equal(layout.moderatingEffects[0].target, 'path-template-Y');
+  assert.throws(() => pathTemplateLayout('mediation', { X: 'Same', M: 'Same', Y: 'Outcome' }));
+});
+
+test('appearance controls expose text spacing and show a colour ring only for an enabled border', () => {
+  const style = { isText: true, x: 200, y: 200, fill: '#2563eb', stroke: '#dc2626', color: '#0f172a',
+    strokeWidth: 2, opacity: 35, fontSize: 14, fontFamily: 'Inter', letterSpacing: 2,
+    lineSpacing: 1.4, verticalAlign: 'bottom', borderPattern: 'short-dash' };
+  const props = { style, open: 'node-paragraph', setOpen() {}, onApply() {} };
+  const html = render(components.NodeAppearance, props);
+  for (const label of ['Text box appearance', 'Letter spacing', 'Line spacing', 'Cycle vertical anchor', 'Border colour',
+    'Cycle text alignment', 'List style', 'Position']) assert.ok(html.includes(label), label);
+  assert.doesNotMatch(html, /Text effects/);
+  assert.match(html, /appearance-color-ring[^>]*color:#dc2626/);
+  const typography = render(components.NodeAppearance, { ...props, open: 'node-font' });
+  for (const label of ['Font family', 'Edit font size', 'Decrease font size', 'Increase font size',
+    'Strikethrough', 'Text case']) assert.ok(typography.includes(label), label);
+  assert.doesNotMatch(typography, /type="range"/);
+  const indicator = render(components.NodeAppearance, { ...props, open: null,
+    style: { ...style, isText: false, single: true, canAlignIndicators: true, indicatorAlignment: 'left' } });
+  assert.match(indicator, /aria-label="Cycle indicator alignment" title="Align indicators top"/);
+  const labelProps = { ...props, open: 'node-font', style: { ...style, isText: false, canMoveInside: true } };
+  const outside = render(components.NodeAppearance, labelProps);
+  assert.match(outside, /Move inside<\/button>/);
+  assert.doesNotMatch(outside, /Label placement|>left<|>right</i);
+  const inside = render(components.NodeAppearance, { ...labelProps, style: { ...labelProps.style, textInside: true } });
+  assert.match(inside, /Move outside<\/button>/);
+  const position = render(components.NodeAppearance, { ...props, open: 'node-position',
+    style: { ...style, single: true, x: -1234.56, y: 23.45 } });
+  assert.match(position, /aria-label="Edit x position"[^>]*>-1234.56 px<\/button>/);
+  assert.match(position, /appearance-position__actions[^>]*>.*Bring to front.*Send to back/);
+  const borderless = render(components.NodeAppearance, { ...props, open: 'node-border', style: { ...style, borderPattern: 'none' } });
+  assert.doesNotMatch(borderless, /Border colour|appearance-color-ring/);
+  assert.match(borderless, /aria-label="No border" aria-pressed="true"/);
+});
+
+test('connection formatting exposes independently selected arrowheads and the current opacity', () => {
+  const props = {
+    style: { startHead: 'ring', endHead: 'diamond', color: '#6b4ee6', strokeWidth: 2,
+      linePattern: 'dotted', shape: 'curved', opacity: 35 },
+    setOpen() {}, onApply() {},
+  };
+  const start = render(components.ConnectionAppearance, { ...props, open: 'connection-start' });
+  const end = render(components.ConnectionAppearance, { ...props, open: 'connection-end' });
+  const opacity = render(components.ConnectionAppearance, { ...props, open: 'connection-opacity' });
+  assert.match(start, /aria-label="Open circle" aria-pressed="true"/);
+  assert.match(end, /aria-label="Filled diamond" aria-pressed="true"/);
+  assert.match(opacity, /appearance-popover__panel--compact/);
+  assert.match(opacity, /aria-label="Edit opacity"[^>]*>35%<\/button>/);
+  assert.equal((opacity.match(/>Opacity<\/span>/g) || []).length, 1);
+  assert.doesNotMatch(opacity, /type="range"/);
+  const stroke = render(components.ConnectionAppearance, { ...props, open: 'connection-stroke' });
+  assert.match(stroke, /stroke-dasharray="0 4" stroke-linecap="round"/);
+  assert.doesNotMatch(stroke, /Rounded ends|Elbow/);
+  assert.match(stroke, /aria-label="Toggle curved connection" aria-pressed="true" title="Make straight"/);
+  const withoutHeads = render(components.ConnectionAppearance, { ...props, open: null,
+    style: { ...props.style, startHead: 'none', endHead: 'none' } });
+  assert.equal((withoutHeads.match(/m14 14 8-8/g) || []).length, 2);
+});
+
+test('connection tips reach the actual shape boundary and shafts end at the base of hollow heads', () => {
+  const { nodeBoundaryOffset, connectionStrokeGeometry } = components;
+  assert.deepEqual(nodeBoundaryOffset(150, 0, 72, 72, 'circle'), { x: 36, y: 0 });
+  const elliptical = nodeBoundaryOffset(90, 45, 100, 60, 'circle');
+  assert.ok(Math.abs((elliptical.x / 50) ** 2 + (elliptical.y / 30) ** 2 - 1) < 1e-12);
+  const corner = nodeBoundaryOffset(1, 1, 72, 72, 'rounded', 1, 12);
+  assert.ok(corner.x < 36 && corner.x === corner.y);
+  const straight = connectionStrokeGeometry('M 36 40 L 164 40', 'ring', 'square-open', 2);
+  assert.equal(straight.shaft, 'M 48 40 L 152 40');
+  assert.ok(straight.heads.every(head => head.outlined));
+  assert.match(straight.heads[1].transform, /translate\(152 40\).*scale\(2\)/);
+  const bent = connectionStrokeGeometry('M 0 0 L 40 0 L 40 40', 'none', 'solid', 2);
+  assert.equal(bent.shaft, 'M 0 0 L 40 0 L 40 26');
+  const curved = connectionStrokeGeometry('M 0 0 Q 40 40 80 0', 'none', 'ring', 2, true);
+  assert.match(curved.shaft, /Q 40 40/);
+  assert.equal(curved.heads.length, 1);
+  assert.deepEqual(connectionStrokeGeometry('M 0 0 L 80 0', 'none', 'none', 2),
+    { shaft: 'M 0 0 L 80 0', heads: [] });
+});
+
+test('custom colour history shares the main palette and retains five unique custom swatches', () => {
+  const original = globalThis.localStorage.getItem;
+  globalThis.localStorage.getItem = key => key === 'statsem.canvas.recent-colours'
+    ? JSON.stringify(['#101010', '#101010', '#ffffff', '#202020', '#303030', '#404040', '#505050', '#606060'])
+    : null;
+  try {
+    const html = render(components.AppearanceColors, { label: 'Fill colour', value: '#101010', onApply() {} });
+    const swatches = Array.from(html.matchAll(/aria-label="Fill colour (#[0-9a-f]{6})"/g), match => match[1]);
+    assert.deepEqual(swatches.slice(-5), ['#505050', '#404040', '#303030', '#202020', '#101010']);
+    assert.equal(swatches.filter(colour => colour === '#ffffff').length, 1);
+    assert.ok(!swatches.includes('#606060'));
+    assert.equal((html.match(/class="appearance-colors"/g) || []).length, 1);
+    assert.doesNotMatch(html, /Recent colours/);
+  } finally {
+    globalThis.localStorage.getItem = original;
+  }
+});
+
+test('numbered note text wraps with a hanging indent and cases the display without changing source text', () => {
+  const label = 'alpha beta gamma\nsecond line';
+  const { lines, lineHeight } = components.layoutCanvasNote(label,
+    { width: 12, fontSize: 10, lineSpacing: 1.4, listStyle: 'number', textCase: 'upper' },
+    word => word.length);
+  assert.deepEqual(lines.map(({ marker, text, indent }) => [marker, text, indent]),
+    [['1. ', 'ALPHA', 3], ['', 'BETA', 3], ['', 'GAMMA', 3], ['2. ', 'SECOND', 3], ['', 'LINE', 3]]);
+  assert.equal(lineHeight, 14);
+  assert.equal(label, 'alpha beta gamma\nsecond line');
+});
+
+test('exporting the fitted values section includes cases beyond its first displayed page', () => {
+  const data = { n_samples: 101, dropped_rows: 0, case_results: Array.from({ length: 101 }, (_, index) => ({
+    case: index + 1, observed: index, fitted: index, residual: 0,
+  })) };
+  const props = { id: 'linear_regression', data, section: 2 };
+  assert.doesNotMatch(render(components.StandaloneAnalysisResults, props), />101<\/td>/);
+  const exported = render(components.StandaloneAnalysisResults, { ...props, forExport: true });
+  assert.match(exported, />101<\/td>/);
+  assert.doesNotMatch(exported, /Parameter estimates|Overall fit/);
+});
+
+test('the full report catalog matches the current calculation, including MGA subviews', () => {
+  const pages = components.getResultExportPages({ hasBootstrap: true, hasSpecificIndirect: true, hasRunDetails: true });
+  assert.ok(pages.some(page => page.id === 'bootstrap_loadings'));
+  assert.ok(pages.some(page => page.id === 'construct_scores'));
+  for (const snapshot of [false, true]) {
+    const pages = components.getResultExportPages({ snapshot, hasSpecificIndirect: true });
+    assert.ok(pages.some(page => page.id === (snapshot ? 'htmt' : 'discriminant_htmt') && page.group === 'Measurement quality'));
+    assert.ok(pages.some(page => page.id === 'specific_indirect_effects' && page.group === 'Mediation'));
+    assert.ok(pages.some(page => page.id === 'collinearity_inner' && page.group === 'Model diagnostics'));
+  }
+  assert.ok(pages.some(page => page.id === 'specific_indirect_effects'));
+  assert.equal(pages.at(-1).id, 'run_details');
+  const mga = components.getResultExportPages({ isMga: true, hasMicom: true, mgaAvailable: ['path_coefficients'] });
+  assert.ok(mga.some(page => page.id === 'path_coefficients__permutation_test'));
+  assert.ok(mga.some(page => page.id === 'micom__step3b'));
+  assert.ok(!mga.some(page => page.id.includes('bootstrap_mga') || page.id.startsWith('outer_weights')));
+});
+
+test('HTML and CSV serialize only the supplied result tables and keep data literal', () => {
+  const first = { title: 'Paths <script>', group: 'Estimates', headers: ['Path', 'Estimate'], rows: [['A, B', '0.123']] };
+  const second = { title: 'Model fit', group: 'Checks', headers: ['Metric', 'Value'], rows: [['CFI', '0.998']] };
+  const { metadata } = components.compileReportData({ modelName: 'Corporate reputation', plsResults: {},
+    calculationName: 'CB-SEM', reportTitle: 'Paths' });
+  const html = components.createHtmlReport({ metadata, sections: [first], logo: 'data:image/png;base64,AA==' });
+  assert.match(html, /href="#table-1"/);
+  assert.match(html, /Paths &lt;script&gt;/);
+  assert.match(html, /Search report/);
+  assert.doesNotMatch(html, /Model fit|table-2/);
+  assert.equal(components.resultTablesCsv([first]), 'Path,Estimate\r\n"A, B",0.123');
+  const all = components.resultTablesCsv([first, second]);
+  assert.ok(all.startsWith('Table,Row,Column,Value'));
+  assert.match(all, /Model fit,1,Value,0\.998/);
+});
+
+test('full Excel and PDF output retain every table, including long and wide sections', async () => {
+  const config = {
+    modelName: 'Corporate reputation', calculationName: 'CB-SEM', plsResults: {}, includeDiagram: false,
+    providedSections: [
+      { title: 'Paths / estimates', headers: ['Path', 'Estimate'], rows: [['A → B', '0.123']] },
+      { title: 'Model fit', headers: ['Metric', 'Value'], rows: [['CFI', '0.998']] },
+      { title: 'Wide output', headers: ['Item', ...Array.from({ length: 19 }, (_, i) => `Statistic ${i + 1}`)],
+        rows: Array.from({ length: 75 }, (_, i) => [`Case ${i + 1}`, ...Array(19).fill('0.123')]) },
+    ],
+  };
+  assert.deepEqual(components.standaloneAnalysisSections(undefined, undefined), []);
+  const workbook = await components.buildResultsWorkbook(config);
+  assert.equal(workbook.worksheets.length, 4);
+  assert.match(workbook.getWorksheet('Index').getCell('A2').hyperlink, /Paths/);
+  assert.equal(workbook.getWorksheet('Model fit').getCell('B2').value, '0.998');
+  const pdf = await components.buildPdfReport(config);
+  assert.ok(pdf.getNumberOfPages() > 4);
+  assert.ok(Array.from({ length: pdf.getNumberOfPages() }, (_, i) => {
+    pdf.setPage(i + 1);
+    return pdf.internal.pageSize.getWidth() > pdf.internal.pageSize.getHeight();
+  }).some(Boolean));
+  const text = pdf.output();
+  assert.match(text, /\/Subtype \/Link/);
+  assert.match(text, /\/Type \/Outlines/);
+  assert.match(text, /\/Subtype \/Image/);
+  assert.match(text, /Contents/);
+  assert.match(text, /CB-SEM/);
+  assert.match(text, new RegExp(`Page ${pdf.getNumberOfPages()} of ${pdf.getNumberOfPages()}`));
+});
+
+test('report numbers are centered and wide PDF tables wrap within the page', async () => {
+  const long = '1234567890'.repeat(16);
+  const section = {
+    title: 'Wide estimates',
+    headers: ['Case', 'Target', ...Array.from({ length: 14 }, (_, i) => `Estimate ${i + 1}`)],
+    rows: [['1', 'Outcome', ...Array(13).fill('1,25e-07'), long]],
+  };
+  const config = { modelName: 'Model', plsResults: {}, includeDiagram: false, providedSections: [section] };
+  const { metadata } = components.compileReportData(config);
+  const html = components.createHtmlReport({ metadata, sections: [section], logo: 'data:image/png;base64,AA==' });
+  assert.match(html, /td\.numeric\{text-align:center\}/);
+  assert.match(html, /<td class="numeric">1,25e-07<\/td>/);
+
+  const pdf = await components.buildPdfReport(config);
+  assert.ok(pdf.getNumberOfPages() > 3);
+  const table = pdf.lastAutoTable;
+  const cells = table.body[0].cells;
+  const pageRight = pdf.internal.pageSize.getWidth() - table.settings.margin.right;
+  for (const cell of Object.values(cells)) {
+    assert.equal(cell.styles.halign, 'center');
+    assert.ok(cell.x + cell.width <= pageRight + 0.01);
+    assert.ok(Math.abs(cell.getTextPos().x - (cell.x + cell.width / 2)) < 0.01);
+  }
+  const wrapped = cells[section.headers.length - 1].text;
+  assert.ok(wrapped.length > 1);
+  assert.equal(wrapped.join(''), long);
+});
+
+test('GSCA point estimates and bootstrap intervals have matching applicable columns', () => {
+  const data = { parameters: [{ target: 'Y', term: 'X', kind: 'path', estimate: 0.5 }] };
+  const point = render(components.StandaloneAnalysisResults, { id: 'gsca', section: 1, data });
+  assert.doesNotMatch(point, /Std\. error|p-value|95% lower/);
+  assert.equal((point.match(/<th>/g) || []).length, (point.match(/<td>/g) || []).length);
+  const boot = render(components.StandaloneAnalysisResults, { id: 'gsca_bootstrap', section: 0, data });
+  assert.match(boot, /Bootstrap mean/);
+  assert.match(boot, /95% lower/);
+  assert.equal((boot.match(/<th>/g) || []).length, (boot.match(/<td>/g) || []).length);
+});
+
+test('partial CB-SEM diagnostic reports preserve available tables', () => {
+  const html = render(components.StandaloneAnalysisResults, {
+    id: 'cbsem', section: 4, data: { measurement_diagnostics: { reliability: [{factor:'Trust', ave:0.62}] } },
+  });
+  assert.match(html, /Trust/);
+  assert.match(html, /0\.6200/);
+});
+
+test('Study Planner exposes inputs specific to each proportion design', async () => {
+  const saved = globalThis.sessionStorage;
+  try {
+    const Planner = (await server.ssrLoadModule('/src/pages/PowerPlanner.tsx')).default;
+    for (const [design, mode, required, excluded] of [
+      ['proportions_z','sensitivity',['Variance for critical difference','Group 1 event probability','Detectable direction'],['Group 2 event probability','Exact table ordering']],
+      ['proportions_unconditional','a_priori',['Null risk difference','Group 2 event probability','Pooled z / Mantel–Haenszel'],['Sensitivity · detectable effect']],
+      ['wilcoxon_paired','post_hoc',['Rank power method','Specify rank moments','Asymptotic relative efficiency'],[]],
+      ['logistic_power','post_hoc',['Expected information · Wald χ²','Expected responses · likelihood-ratio χ²'],[]],
+      ['manova','post_hoc',['Multivariate statistic','Pillai’s trace','Hotelling–Lawley T₂','Distribution calculator'],[]],
+      ['manova_within','sensitivity',['Repeated occasions','Sensitivity · detectable effect'],['Population Wilks’ lambda for the selected effect']],
+      ['fisher_exact','post_hoc',['Exact table ordering','Group 1 event probability','Group 2 event probability'],['Variance for critical difference']],
+      ['generic_f','post_hoc',['Numerator df','Denominator df'],['A priori · required sample size']],
+    ]) {
+      globalThis.sessionStorage = {getItem: key => key === 'statsem-study-planner'
+        ? JSON.stringify({test:design,analysis_type:mode,tails:'two'}) : null};
+      const html=renderToStaticMarkup(React.createElement(Planner));
+      for (const label of required) assert.ok(html.includes(label),design+' missing '+label);
+      for (const label of excluded) assert.ok(!html.includes(label),design+' exposed '+label);
+    }
+  } finally {
+    if (saved === undefined) delete globalThis.sessionStorage;
+    else globalThis.sessionStorage=saved;
+  }
 });

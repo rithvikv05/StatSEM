@@ -159,3 +159,8 @@ export function formatPValue(
   return formatNumber(num, d, decimalSystem);
 }
 
+
+/** Identify displayed values, including scientific notation and p-value thresholds. */
+export function isDisplayedNumber(value: string): boolean {
+  return /^(?:[<>]=?|[≤≥])?\s*[+−-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:e[+−-]?\d+)?\s*%?$/i.test(value.trim());
+}

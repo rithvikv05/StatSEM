@@ -2,9 +2,7 @@
 //! binary search counting, and seeded Fisher-Yates shuffling.
 use std::time::{SystemTime, UNIX_EPOCH};
 
-extern "C" {
-    fn lgamma(x: f64) -> f64;
-}
+pub use crate::inference::{regularized_beta as regularized_incomplete_beta, student_t_cdf};
 
 /// Deterministic 64-bit seeded RNG (SplitMix64 state mixer + Xorshift64* output).
 /// Consecutive integer seeds `seed + u` are thoroughly mixed on initialization so
@@ -141,113 +139,9 @@ pub fn correlation(x: &[f64], y: &[f64]) -> f64 {
     (sxy / (sxx * syy).sqrt()).clamp(-1.0, 1.0)
 }
 
-/// Numerical Recipes `betacf` — modified Lentz continued-fraction evaluation for incomplete beta.
+/// Continued fraction used by the regularized incomplete beta function.
 pub fn betacf(a: f64, b: f64, x: f64) -> f64 {
-    const MAXIT: usize = 10_000;
-    const EPS: f64 = 3e-15;
-    const FPMIN: f64 = 1e-300;
-
-    let qab = a + b;
-    let qap = a + 1.0;
-    let qam = a - 1.0;
-
-    let mut c = 1.0;
-    let mut d = 1.0 - qab * x / qap;
-    if d.abs() < FPMIN {
-        d = FPMIN;
-    }
-    d = 1.0 / d;
-    let mut h = d;
-
-    for m in 1..=MAXIT {
-        let mf = m as f64;
-        let m2 = 2.0 * mf;
-
-        // Even step
-        let aa = mf * (b - mf) * x / ((qam + m2) * (a + m2));
-        d = 1.0 + aa * d;
-        if d.abs() < FPMIN {
-            d = FPMIN;
-        }
-        c = 1.0 + aa / c;
-        if c.abs() < FPMIN {
-            c = FPMIN;
-        }
-        d = 1.0 / d;
-        h *= d * c;
-
-        // Odd step
-        let aa = -(a + mf) * (qab + mf) * x / ((a + m2) * (qap + m2));
-        d = 1.0 + aa * d;
-        if d.abs() < FPMIN {
-            d = FPMIN;
-        }
-        c = 1.0 + aa / c;
-        if c.abs() < FPMIN {
-            c = FPMIN;
-        }
-        d = 1.0 / d;
-        let del = d * c;
-        h *= del;
-        if (del - 1.0).abs() <= EPS {
-            break;
-        }
-    }
-    h
-}
-
-/// Regularized incomplete beta function I_x(a, b).
-pub fn regularized_incomplete_beta(a: f64, b: f64, x: f64) -> f64 {
-    if a <= 0.0 || b <= 0.0 || !(0.0..=1.0).contains(&x) || x.is_nan() {
-        return f64::NAN;
-    }
-    if x == 0.0 || x == 1.0 {
-        return x;
-    }
-    let half_partner = if (a - 0.5).abs() < 1e-12 {
-        b
-    } else if (b - 0.5).abs() < 1e-12 {
-        a
-    } else {
-        0.0
-    };
-    let log_beta = if half_partner > 100.0 {
-        // Asymptotic expansion of log B(0.5, z) avoids lgamma cancellation for large df.
-        let z = half_partner;
-        0.5 * std::f64::consts::PI.ln() - 0.5 * z.ln() + 1.0 / (8.0 * z)
-            - 1.0 / (192.0 * z.powi(3))
-            + 1.0 / (640.0 * z.powi(5))
-            - 17.0 / (14336.0 * z.powi(7))
-    } else {
-        unsafe { lgamma(a) + lgamma(b) - lgamma(a + b) }
-    };
-    let bt = (a * x.ln() + b * (-x).ln_1p() - log_beta).exp();
-    if x < (a + 1.0) / (a + b + 2.0) {
-        bt * betacf(a, b, x) / a
-    } else {
-        1.0 - bt * betacf(b, a, 1.0 - x) / b
-    }
-}
-
-/// Student's t cumulative distribution function accepting real-valued `df > 0`.
-pub fn student_t_cdf(t: f64, df: f64) -> f64 {
-    if df <= 0.0 || t.is_nan() || df.is_nan() {
-        return f64::NAN;
-    }
-    if t == 0.0 {
-        return 0.5;
-    }
-    if t.is_infinite() {
-        return if t.is_sign_positive() { 1.0 } else { 0.0 };
-    }
-    let x = df / (df + t * t);
-    let ibeta = regularized_incomplete_beta(df / 2.0, 0.5, x);
-    let tail = 0.5 * ibeta;
-    if t > 0.0 {
-        1.0 - tail
-    } else {
-        tail
-    }
+    crate::inference::beta_fraction(a, b, x)
 }
 
 /// Two-sided p-value evaluated directly in the lower tail for numerical accuracy.

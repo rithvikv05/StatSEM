@@ -1,0 +1,88 @@
+name: Numerical validation
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - backend-rust/**
+      - frontend/**
+      - src-tauri/**
+      - tools/prepare-sidecar.mjs
+      - docs/release-calculations.json
+      - tools/release_inventory.py
+      - .github/workflows/numerical-validation.yml
+permissions:
+  contents: read
+jobs:
+  engine:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check calculation inventory
+        run: python tools/release_inventory.py
+      - name: Install Windows SQLite development library
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          vcpkg install sqlite3:x64-windows-static-md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $prefix = Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows-static-md'
+          "RUSTFLAGS=-L native=$prefix/lib" >> $env:GITHUB_ENV
+      - name: Run locked numerical suites
+        run: cargo test --locked --manifest-path backend-rust/Cargo.toml
+      - name: Exercise the portable provider on Apple Silicon
+        if: runner.os == 'macOS'
+        run: cargo test --locked --features portable-linalg --manifest-path backend-rust/Cargo.toml
+      - name: Build reference-check executable
+        run: cargo build --locked --manifest-path backend-rust/Cargo.toml
+      - name: Install numerical reference packages
+        run: python -m pip install numpy==2.2.6 scipy==1.15.3
+      - name: Compare estimates with NumPy and SciPy
+        run: python backend-rust/tests/numpy_reference.py
+      - name: Verify Study Planner designs and manual examples
+        run: python backend-rust/tests/planner_multivariate_reference.py
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, bundle: app }
+          - { os: windows-2022, bundle: nsis }
+          - { os: ubuntu-24.04, bundle: deb }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
+      - name: Install Linux desktop prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libsqlite3-dev
+      - name: Install Windows SQLite development library
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          vcpkg install sqlite3:x64-windows-static-md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $prefix = Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows-static-md'
+          "RUSTFLAGS=-L native=$prefix/lib" >> $env:GITHUB_ENV
+      - run: npm ci
+      - run: npm --prefix frontend ci
+      - run: npm --prefix frontend run test:results
+      - name: Build native desktop verification bundle
+        run: npm run build -- --bundles ${{ matrix.bundle }} --ci
+      - name: Verify output exists
+        shell: bash
+        run: test -n "$(find src-tauri/target/release/bundle -name '*.app' -o -name '*.exe' -o -name '*.deb')"

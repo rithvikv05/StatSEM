@@ -90,18 +90,18 @@ fn covariance(columns: &[Vec<f64>], y: &[f64], obs: Option<&[f64]>) -> Vec<f64> 
         })
         .collect()
 }
-fn correlations(columns: &[Vec<f64>]) -> Vec<Vec<f64>> {
+fn correlations(columns: &[Vec<f64>], weights: Option<&[f64]>) -> Vec<Vec<f64>> {
     columns
         .iter()
         .map(|x| {
             columns
                 .iter()
-                .map(|y| stats::correlation(x, y, None))
+                .map(|y| stats::correlation(x, y, weights))
                 .collect()
         })
         .collect()
 }
-pub(crate) fn vif(columns: &[Vec<f64>]) -> Vec<f64> {
+pub(crate) fn vif(columns: &[Vec<f64>], weights: Option<&[f64]>) -> Vec<f64> {
     if columns.len() <= 1 {
         return vec![1.0];
     }
@@ -117,28 +117,29 @@ pub(crate) fn vif(columns: &[Vec<f64>]) -> Vec<f64> {
                     .filter(|(i, _)| *i != j)
                     .map(|(_, c)| c.clone()),
             );
-            match linalg::least_squares(&design, target, None) {
+            match linalg::least_squares(&design, target, weights) {
                 Ok(fit) => {
                     let predicted = linear_combination(&design, &fit.coefficients);
-                    let total = total_ss(target);
+                    let total = total_ss(target, weights);
                     let r2 = if total > 0.0 {
-                        1.0 - residual_ss(target, &predicted) / total
+                        1.0 - residual_ss(target, &predicted, weights) / total
                     } else {
-                        0.0
+                        return f64::NAN;
                     };
-                    1.0 / (1.0 - r2.clamp(0.0, 0.999999))
+                    let remaining = 1.0 - r2.max(0.0);
+                    if remaining <= 1e-12 { f64::INFINITY } else { 1.0 / remaining }
                 }
-                Err(_) => 1.0,
+                Err(_) => f64::NAN,
             }
         })
         .collect()
 }
-fn total_ss(x: &[f64]) -> f64 {
-    let mean = stats::mean(x, None);
-    stats::numpy_reduce(0, x.len(), &|i| (x[i] - mean).powi(2))
+fn total_ss(x: &[f64], weights: Option<&[f64]>) -> f64 {
+    let mean = stats::mean(x, weights);
+    stats::numpy_reduce(0, x.len(), &|i| weights.map_or(1.0, |w| w[i]) * (x[i] - mean).powi(2))
 }
-fn residual_ss(y: &[f64], prediction: &[f64]) -> f64 {
-    stats::numpy_reduce(0, y.len(), &|i| (y[i] - prediction[i]).powi(2))
+fn residual_ss(y: &[f64], prediction: &[f64], weights: Option<&[f64]>) -> f64 {
+    stats::numpy_reduce(0, y.len(), &|i| weights.map_or(1.0, |w| w[i]) * (y[i] - prediction[i]).powi(2))
 }
 
 pub fn estimate(
@@ -183,6 +184,12 @@ pub fn estimate(
                 .any(|r| r.len() != b.indicators.len() || r.iter().any(|v| !v.is_finite()))
         {
             return Err("Invalid construct ID, data shape or non-finite prepared data".into());
+        }
+        if b.weighting == "predefined"
+            && (b.indicators.iter().any(|id| !b.predefined_weights.get(id).is_some_and(|w| w.is_finite()))
+                || b.indicators.iter().all(|id| b.predefined_weights[id] == 0.0))
+        {
+            return Err(format!("Construct {} needs a finite predefined weight for every indicator and at least one nonzero weight", b.id));
         }
     }
     let ids: Vec<_> = blocks.iter().map(|b| b.id.clone()).collect();
@@ -260,13 +267,13 @@ pub fn estimate(
     let mut scores: Vec<Vec<f64>> = (0..count)
         .map(|j| standardize_score(linear_combination(&x[j], &weights[j]), obs))
         .collect();
-    let skip = cfg.max_iter == 0 || blocks.iter().all(|b| b.weighting == "sum_scores");
+    let skip = cfg.max_iter == 0 || blocks.iter().all(|b| ["sum_scores", "predefined"].contains(&b.weighting.as_str()));
     let mut converged = skip;
     let mut history = Vec::new();
     let mut e = vec![vec![0.0; count]; count];
     let mut proxies = vec![vec![0.0; n]; count];
     while history.len() < cfg.max_iter && !converged {
-        let corr = correlations(&scores);
+        let corr = correlations(&scores, obs);
         for row in &mut e {
             row.fill(0.0);
         }
@@ -294,14 +301,9 @@ pub fn estimate(
                     };
                 } else if !preds.is_empty() {
                     let design: Vec<_> = preds.iter().map(|&i| scores[i].clone()).collect();
-                    let beta = linalg::least_squares(&design, &scores[j], None)
-                        .map(|fit| fit.coefficients)
-                        .unwrap_or_else(|_| {
-                            preds
-                                .iter()
-                                .map(|&i| if corr[i][j].is_nan() { 0.0 } else { corr[i][j] })
-                                .collect()
-                        });
+                    let beta = linalg::least_squares(&design, &scores[j], obs)
+                        .map_err(|error| format!("Inner-weight regression failed for {}: {error}", ids[j]))?
+                        .coefficients;
                     for (&i, value) in preds.iter().zip(beta) {
                         e[i][j] = value;
                     }
@@ -329,7 +331,7 @@ pub fn estimate(
         }
         let mut change = 0.0;
         for j in 0..count {
-            if blocks[j].weighting == "sum_scores" {
+            if ["sum_scores", "predefined"].contains(&blocks[j].weighting.as_str()) {
                 continue;
             }
             let mode_a = blocks[j]
@@ -341,8 +343,8 @@ pub fn estimate(
                 covariance(&x[j], &proxies[j], obs)
             } else {
                 linalg::least_squares(&x[j], &proxies[j], obs)
-                    .map(|fit| fit.coefficients)
-                    .unwrap_or_else(|_| covariance(&x[j], &proxies[j], None))
+                    .map_err(|error| format!("Mode B outer-weight regression failed for {}: {error}", ids[j]))?
+                    .coefficients
             };
             let sd = stats::std(&linear_combination(&x[j], &updated), obs, 0);
             if sd > 1e-12 {
@@ -386,6 +388,7 @@ pub fn estimate(
     let mut r2_adj = Map::new();
     let mut f2 = vec![Map::new(); count];
     let mut inner_vif = vec![Map::new(); count];
+    let mut diagnostics = Vec::new();
     let mut path_list = Vec::new();
     for j in 0..count {
         let preds = &predecessors[j];
@@ -394,20 +397,21 @@ pub fn estimate(
         }
         let design: Vec<_> = preds.iter().map(|&i| scores[i].clone()).collect();
         let beta = linalg::least_squares(&design, &scores[j], obs)?.coefficients;
-        let total = total_ss(&scores[j]);
+        let total = total_ss(&scores[j], obs);
         let explained = if total > 0.0 {
-            1.0 - residual_ss(&scores[j], &linear_combination(&design, &beta)) / total
+            1.0 - residual_ss(&scores[j], &linear_combination(&design, &beta), obs) / total
         } else {
             0.0
         }
         .clamp(0.0, 1.0);
         r2.insert(ids[j].clone(), json!(explained));
-        let adjusted = if n > preds.len() + 1 {
-            1.0 - (1.0 - explained) * (n - 1) as f64 / (n - preds.len() - 1) as f64
+        let adjusted = if n > preds.len() + 1 && obs.is_none() {
+            Some(1.0 - (1.0 - explained) * (n - 1) as f64 / (n - preds.len() - 1) as f64)
         } else {
-            explained
+            None
         };
-        r2_adj.insert(ids[j].clone(), json!(adjusted.max(0.0)));
+        if adjusted.is_none() { diagnostics.push(format!("Adjusted R² for {} is unavailable for weighted estimation or insufficient residual degrees of freedom.", ids[j])); }
+        r2_adj.insert(ids[j].clone(), json!(adjusted));
         for (&i, &value) in preds.iter().zip(&beta) {
             path_coefs[j].insert(ids[i].clone(), json!(value));
             path_matrix[i][j] = value;
@@ -425,18 +429,19 @@ pub fn estimate(
                         .collect();
                     let fit = linalg::least_squares(&reduced, &scores[j], obs)?.coefficients;
                     let excluded = (1.0
-                        - residual_ss(&scores[j], &linear_combination(&reduced, &fit)) / total)
+                        - residual_ss(&scores[j], &linear_combination(&reduced, &fit), obs) / total)
                         .max(0.0);
                     (explained - excluded) / (1.0 - explained)
                 };
                 f2[j].insert(ids[i].clone(), json!(effect.max(0.0)));
             }
         }
-        for (&i, value) in preds.iter().zip(vif(&design)) {
+        for (&i, value) in preds.iter().zip(vif(&design, obs)) {
+            if !value.is_finite() { diagnostics.push(format!("Inner VIF for {} -> {} is unavailable because of perfect collinearity, zero variance, or numerical failure.", ids[i], ids[j])); }
             inner_vif[j].insert(ids[i].clone(), json!(value));
         }
     }
-    let decomposition = effects::calculate(&path_matrix, &ids);
+    let decomposition = effects::calculate(&path_matrix, &ids, &successors);
     let outer_weights = named(
         &ids,
         (0..count).map(|j| named_numbers(&blocks[j].indicators, &weights[j])),
@@ -454,52 +459,54 @@ pub fn estimate(
             )
         }),
     );
-    let outer_vif = named(
-        &ids,
-        (0..count).map(|j| named_numbers(&blocks[j].indicators, &vif(&x[j]))),
-    );
+    let outer_vif = named(&ids, (0..count).map(|j| {
+        let values = vif(&x[j], obs);
+        for (iid, value) in blocks[j].indicators.iter().zip(&values) {
+            if !value.is_finite() { diagnostics.push(format!("Outer VIF for {}: {} is unavailable because of perfect collinearity, zero variance, or numerical failure.", ids[j], iid)); }
+        }
+        named_numbers(&blocks[j].indicators, &values)
+    }).collect::<Vec<_>>());
     let mut alpha = Vec::new();
     let mut cr = Vec::new();
     let mut rho_a = Vec::new();
     let mut ave = Vec::new();
-    let within: Vec<_> = x.iter().map(|b| correlations(b)).collect();
+    let within: Vec<_> = x.iter().map(|b| correlations(b, obs)).collect();
     for j in 0..count {
         let k = blocks[j].indicators.len();
-        if k == 1 {
-            alpha.push(json!(1.0));
-            cr.push(json!(1.0));
-            rho_a.push(json!(1.0));
-            ave.push(json!(1.0));
-            continue;
-        }
         if blocks[j].measurement_type != "reflective" {
             alpha.push(Value::Null);
             cr.push(Value::Null);
-            rho_a.push(json!(1.0));
+            rho_a.push(Value::Null);
             ave.push(Value::Null);
+            continue;
+        }
+        if k == 1 {
+            alpha.push(Value::Null);
+            cr.push(json!(1.0));
+            rho_a.push(json!(1.0));
+            ave.push(json!(1.0));
+            diagnostics.push(format!("Construct {} has one indicator: alpha is undefined; reliability and AVE of 1 assume no measurement error.", ids[j]));
             continue;
         }
         let l = &loadings[j];
         let sum_l = stats::numpy_sum(l);
         let sum_error = stats::numpy_reduce(0, k, &|i| 1.0 - l[i] * l[i]);
         let denom_cr = sum_l * sum_l + sum_error;
-        let reliability = if denom_cr > 0.0 {
-            sum_l * sum_l / denom_cr
-        } else {
-            0.0
-        };
+        let reliability = if denom_cr > 1e-12 { Some(sum_l * sum_l / denom_cr) } else { None };
+        if reliability.is_none_or(|r| !(0.0..=1.0).contains(&r)) { diagnostics.push(format!("Composite reliability for {} is undefined or outside [0, 1]; inspect the measurement solution.", ids[j])); }
         cr.push(json!(reliability));
-        ave.push(json!(
-            stats::numpy_reduce(0, k, &|i| l[i] * l[i]) / k as f64
-        ));
+        let average_variance = stats::numpy_reduce(0, k, &|i| l[i] * l[i]) / k as f64;
+        if average_variance > 1.0 { diagnostics.push(format!("AVE for {} exceeds one; inspect the measurement solution.", ids[j])); }
+        ave.push(json!(average_variance));
         let flat: Vec<_> = within[j].iter().flatten().copied().collect();
         let sum_corr = stats::numpy_sum(&flat);
-        let a = if sum_corr > 0.0 {
-            (k as f64 / (k - 1) as f64) * (1.0 - k as f64 / sum_corr)
+        let a = if sum_corr > 1e-12 {
+            Some((k as f64 / (k - 1) as f64) * (1.0 - k as f64 / sum_corr))
         } else {
-            0.0
+            None
         };
-        alpha.push(json!(a.clamp(0.0, 1.0)));
+        if a.is_none_or(|a| a < 0.0) { diagnostics.push(format!("Cronbach's alpha for {} is negative or undefined; inspect indicator correlations and coding.", ids[j])); }
+        alpha.push(json!(a));
         let w = &weights[j];
         let squared_sum = stats::numpy_reduce(0, k, &|i| w[i] * w[i]);
         let diagonal = stats::numpy_reduce(0, k, &|i| w[i] * w[i] * within[j][i][i]);
@@ -509,16 +516,13 @@ pub fn estimate(
         let quadratic_form = product.iter().zip(w).fold(0.0, |sum, (a, b)| sum + a * b);
         let denominator = squared_sum * squared_sum - stats::numpy_reduce(0, k, &|i| w[i].powi(4));
         let rho = if denominator.abs() > 1e-12 {
-            squared_sum * squared_sum * (quadratic_form - diagonal) / denominator
+            let value = squared_sum * squared_sum * (quadratic_form - diagonal) / denominator;
+            if value.is_finite() { Some(value) } else { None }
         } else {
-            reliability
+            None
         };
-        // Python max(0, min(NaN, 1)) returns the first max argument, zero.
-        rho_a.push(json!(if rho.is_nan() {
-            0.0
-        } else {
-            rho.clamp(0.0, 1.0)
-        }));
+        if rho.is_none_or(|rho| !(0.0..=1.0).contains(&rho)) { diagnostics.push(format!("Rho_A for {} is undefined or outside [0, 1]; inspect the measurement solution.", ids[j])); }
+        rho_a.push(json!(rho));
     }
     let mut cross = Map::new();
     for j in 0..count {
@@ -529,7 +533,7 @@ pub fn estimate(
                     &ids,
                     &scores
                         .iter()
-                        .map(|score| stats::correlation(column, score, None))
+                        .map(|score| stats::correlation(column, score, obs))
                         .collect::<Vec<_>>(),
                 ),
             );
@@ -540,7 +544,7 @@ pub fn estimate(
     let construct_corr = if count == 1 {
         vec![vec![1.0]]
     } else {
-        correlations(&scores)
+        correlations(&scores, obs)
     };
     let fornell = named(
         &ids,
@@ -565,7 +569,7 @@ pub fn estimate(
         .iter()
         .map(|matrix| {
             if matrix.len() == 1 {
-                return 1.0;
+                return f64::NAN;
             }
             let values: Vec<_> = matrix
                 .iter()
@@ -584,16 +588,19 @@ pub fn estimate(
                     if i == j {
                         return json!(1.0);
                     }
+                    if blocks[i].measurement_type != "reflective" || blocks[j].measurement_type != "reflective" || !mean_within[i].is_finite() || !mean_within[j].is_finite() || mean_within[i] * mean_within[j] <= 1e-12 {
+                        return Value::Null;
+                    }
                     let cross: Vec<_> = x[i]
                         .iter()
                         .flat_map(|a| {
                             x[j].iter()
-                                .map(move |b| stats::correlation(a, b, None).abs())
+                                .map(move |b| stats::correlation(a, b, obs).abs())
                         })
                         .collect();
                     json!(
                         stats::mean(&cross, None)
-                            / (mean_within[i] * mean_within[j]).max(1e-12).sqrt()
+                            / (mean_within[i] * mean_within[j]).sqrt()
                     )
                 }),
             )
@@ -610,7 +617,7 @@ pub fn estimate(
         })
         .collect();
     Ok(
-        json!({"converged": converged, "iterations": history.len(), "stop_criterion_history": history, "n_samples": n,
+        json!({"converged": converged, "iterations": history.len(), "stop_criterion_history": history, "n_samples": n, "diagnostics":diagnostics,
         "construct_scores": score_dict, "construct_correlations": named(&ids, construct_corr.iter().map(|r| named_numbers(&ids, r))),
         "structural": {"path_coefficients": named(&ids, path_coefs.into_iter().map(Value::Object)), "r_squared": r2,
             "r_squared_adj": r2_adj, "f_squared": f2, "inner_vif": inner_vif, "effects": decomposition["effects_summary"], "specific_indirect": decomposition["specific_indirect"]},

@@ -2,7 +2,7 @@
 use serde_json::{json, Value};
 
 fn walk(
-    adj: &[Vec<f64>],
+    successors: &[Vec<usize>],
     current: usize,
     target: usize,
     visited: &mut Vec<usize>,
@@ -11,10 +11,7 @@ fn walk(
     if result.len() >= 1000 || visited.len() > 8 {
         return;
     }
-    for next in 0..adj.len() {
-        if adj[current][next].abs() <= 1e-12 {
-            continue;
-        }
+    for &next in &successors[current] {
         if next == target {
             if visited.len() >= 2 {
                 let mut path = visited.clone();
@@ -23,13 +20,13 @@ fn walk(
             }
         } else if !visited.contains(&next) {
             visited.push(next);
-            walk(adj, next, target, visited, result);
+            walk(successors, next, target, visited, result);
             visited.pop();
         }
     }
 }
 
-pub fn calculate(matrix: &[Vec<f64>], ids: &[String]) -> Value {
+pub fn calculate(matrix: &[Vec<f64>], ids: &[String], successors: &[Vec<usize>]) -> Value {
     let n = ids.len();
     let system: Vec<Vec<f64>> = (0..n)
         .map(|i| {
@@ -55,11 +52,23 @@ pub fn calculate(matrix: &[Vec<f64>], ids: &[String]) -> Value {
     let indirect: Vec<Vec<f64>> = (0..n)
         .map(|i| (0..n).map(|j| total[i][j] - matrix[i][j]).collect())
         .collect();
+    // Model topology fixes the estimands across resamples, including estimates near zero.
+    let reachable: Vec<Vec<bool>> = successors.iter().map(|direct| {
+        let mut seen = vec![false; n];
+        let mut pending = direct.clone();
+        while let Some(target) = pending.pop() {
+            if !seen[target] {
+                seen[target] = true;
+                pending.extend(&successors[target]);
+            }
+        }
+        seen
+    }).collect();
     let mut paths = Vec::new();
     for i in 0..n {
         for j in 0..n {
-            if i != j {
-                walk(matrix, i, j, &mut vec![i], &mut paths);
+            if i != j && reachable[i][j] {
+                walk(successors, i, j, &mut vec![i], &mut paths);
             }
         }
     }
@@ -71,8 +80,7 @@ pub fn calculate(matrix: &[Vec<f64>], ids: &[String]) -> Value {
     let mut summary = Vec::new();
     for i in 0..n {
         for j in 0..n {
-            if matrix[i][j].abs() > 1e-7 || indirect[i][j].abs() > 1e-7 || total[i][j].abs() > 1e-7
-            {
+            if reachable[i][j] {
                 let pair: Vec<_> = specific
                     .iter()
                     .filter(|v| v["source"] == ids[i] && v["target"] == ids[j])
@@ -83,4 +91,24 @@ pub fn calculate(matrix: &[Vec<f64>], ids: &[String]) -> Value {
         }
     }
     json!({"direct_matrix": matrix, "total_indirect_matrix": indirect, "total_effects_matrix": total, "specific_indirect": specific, "effects_summary": summary})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_and_tiny_effects_remain_in_the_specified_model() {
+        let ids = ["A", "B", "C", "D"].map(str::to_owned);
+        let successors = [vec![1], vec![2], vec![3], vec![]];
+        let mut matrix = vec![vec![0.0; 4]; 4];
+        matrix[0][1] = 1e-9;
+        matrix[1][2] = 0.01;
+        let effects = calculate(&matrix, &ids, &successors);
+        assert_eq!(effects["effects_summary"].as_array().unwrap().len(), 6);
+        let paths = effects["specific_indirect"].as_array().unwrap();
+        assert_eq!(paths.len(), 3);
+        assert!((paths[0]["effect"].as_f64().unwrap() - 1e-11).abs() < 1e-25);
+        assert_eq!(paths[1]["effect"], 0.0);
+    }
 }

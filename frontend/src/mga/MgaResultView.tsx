@@ -1,3 +1,4 @@
+import { SearchAction } from '../components/SearchAction';
 import React, { useMemo, useState } from 'react';
 import { useStore } from '../store';
 import { formatNumber, formatPValue, normalizeDecimalDigits } from '../utils/number-format';
@@ -385,12 +386,11 @@ export const MgaResultView: React.FC<MgaResultViewProps> = ({ report }) => {
         <div className="var-sidebar__header">
           {isSearchOpen ? (
             <div className="inline-search-wrap">
-              <input autoFocus type="search" className="sidebar-inline-search" placeholder="Filter results…" aria-label="Filter results" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') { setIsSearchOpen(false); setQuery(''); } }} onBlur={() => { if (!query) setIsSearchOpen(false); }} />
-              {query && <button className="inline-search-clear" type="button" aria-label="Clear filter" onMouseDown={e => e.preventDefault()} onClick={() => setQuery('')}>×</button>}
+              <input autoFocus type="text" role="searchbox" className="sidebar-inline-search" placeholder="Filter results…" aria-label="Filter results" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') { setIsSearchOpen(false); setQuery(''); } }} onBlur={event => { if (!query && !event.relatedTarget?.matches('[data-search-action]')) setIsSearchOpen(false); }} />
             </div>
           ) : <span className="var-sidebar__header-label">Results</span>}
           <div className="var-sidebar__header-actions">
-            <button className={`icon-btn icon-btn--sm ${isSearchOpen ? 'active' : ''}`} title="Filter results" type="button" onClick={() => { setIsSearchOpen(open => !open); if (isSearchOpen) setQuery(''); }}><span className="material-symbols-outlined">search</span></button>
+            <SearchAction className={`icon-btn icon-btn--sm ${isSearchOpen ? 'active' : ''}`} active={isSearchOpen} label="Filter results" onClick={() => { setIsSearchOpen(open => !open); if (isSearchOpen) setQuery(''); }} />
             <button className="icon-btn icon-btn--sm" title={allCollapsed ? 'Expand all' : 'Collapse all'} type="button" onClick={toggleAllSections}><span className="material-symbols-outlined">{allCollapsed ? 'unfold_more' : 'unfold_less'}</span></button>
           </div>
         </div>
@@ -520,14 +520,12 @@ export const MgaResultView: React.FC<MgaResultViewProps> = ({ report }) => {
 
       <main className="results-main">
         <div className="report-header">
-          <div className="report-header__top" style={{ alignItems: 'center' }}>
+          <div className="report-header__top">
             <div>
-              <h1 className="report-header__title">
-                <span>{currentTitle}</span>
+              <h1 className="report-header__title" title={currentTitle}>
+                <span className="report-header__name">{currentTitle}</span>
+                <span className="report-header__title-sub" title={`${groupA} vs ${groupB}`}>{groupA} vs {groupB}</span>
               </h1>
-              <p className="report-header__subtitle">
-                {groupA} (n = {report.nA}) vs {groupB} (n = {report.nB}) · {report.subsamplesRequested.toLocaleString()} subsamples · α = {alpha} ({report.testType})
-              </p>
             </div>
             <TableExportBar payload={activeTable.exportPayload} />
           </div>

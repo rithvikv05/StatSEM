@@ -12,9 +12,9 @@ pub fn classify(
     match (indirect,direct) {
         (true,true) if indirect_coef*direct_coef > 0.0 => ("Complementary (partial mediation)","Both indirect and direct effects are significant and point in the same direction. The mediator partially explains the relationship between source and target."),
         (true,true) => ("Competitive (partial mediation)","Both indirect and direct effects are significant but point in opposite directions. The mediator acts as a suppressor variable."),
-        (true,false) => ("Indirect-only (full mediation)","The indirect effect is significant while the direct effect is not. The mediator fully accounts for the relationship between source and target."),
+        (true,false) => ("Indirect-only mediation","The indirect effect is significant while the direct effect is not; a nonsignificant direct effect does not prove full mediation."),
         (false,true) => ("Direct-only (no mediation)","The direct effect is significant while the indirect effect is not. There is no evidence of mediation via the proposed path."),
-        _ => ("No-effect (no mediation)","Neither the direct effect nor the indirect effect is significant. There is no relationship between source and target."),
+        _ => ("No significant effect","Neither the direct nor the indirect effect is statistically significant; this does not establish that the effects are zero."),
     }
 }
 fn num(v: &Value) -> f64 {
@@ -24,9 +24,9 @@ fn r(v: f64) -> f64 {
     v
 }
 fn effect_stat(coefficient: f64, stat: &Value, alpha: f64) -> Value {
-    let p = stat["p_value"].as_f64().unwrap_or(1.0);
-    json!({"coefficient":r(coefficient),"standard_error":r(num(&stat["standard_error"])),"t_statistic":r(num(&stat["t_statistic"])),
-        "p_value":p,"ci_lower":r(num(&stat["ci_lower"])),"ci_upper":r(num(&stat["ci_upper"])),"is_significant":p < alpha})
+    let p = stat["p_value"].as_f64();
+    json!({"coefficient":r(coefficient),"standard_error":stat["standard_error"],"t_statistic":stat["t_statistic"],
+        "p_value":p,"ci_lower":stat["ci_lower"],"ci_upper":stat["ci_upper"],"is_significant":p.map(|p| p < alpha)})
 }
 #[derive(Deserialize)]
 #[serde(default)]
@@ -78,26 +78,30 @@ pub fn mediation(
             n_boot: options.n_boot,
             seed: options.seed,
             scheme: cfg["inner_weighting"].as_str().unwrap().into(),
+            consistent: cfg["consistent"].as_bool().unwrap_or(false),
+            model_settings: cfg.clone(),
             significance_level: options.alpha,
+            include_raw_samples: false,
             ..bootstrap::Options::default()
         },
     )?;
     let summary = &bootstrap["parameter_summary"];
     let direct_stat = &summary[format!("path:{source}->{target}")];
     let indirect_stat = &summary[format!("total_indirect:{source}->{target}")];
-    let direct_sig = direct_stat["p_value"].as_f64().unwrap_or(1.0) < options.alpha;
-    let indirect_sig = indirect_stat["p_value"].as_f64().unwrap_or(1.0) < options.alpha;
+    let has_direct = model::parse(&spec)?.paths.iter().any(|[from, to]| from == &source && to == &target);
+    let direct_sig = if has_direct { direct_stat["p_value"].as_f64().map(|p| p < options.alpha) } else { Some(false) };
+    let indirect_sig = indirect_stat["p_value"].as_f64().map(|p| p < options.alpha);
     let mut entries = Vec::new();
     for path in &specific {
         let path_name = path["path"].as_str().unwrap_or("");
         let coefficient = num(&path["effect"]);
         let stat = &summary[format!("specific_indirect:{path_name}")];
-        let p = stat["p_value"].as_f64().unwrap_or(1.0);
-        let classification = classify(p < options.alpha, direct_sig, coefficient, direct);
+        let p = stat["p_value"].as_f64();
+        let classification = p.zip(direct_sig).map(|(p, direct_sig)| classify(p < options.alpha, direct_sig, coefficient, direct));
         let mut entry = json!({"path":path_name,"path_nodes":path["path_nodes"],"original_effect":r(coefficient),
-            "bootstrap_mean":r(stat["bootstrap_mean"].as_f64().unwrap_or(coefficient)),"standard_error":r(num(&stat["standard_error"])),
-            "t_statistic":r(num(&stat["t_statistic"])),"p_value":p,"ci_lower":r(num(&stat["ci_lower"])),"ci_upper":r(num(&stat["ci_upper"])),
-            "is_significant":p < options.alpha,"classification":classification.0,"interpretation":classification.1});
+            "bootstrap_mean":stat["mean"],"standard_error":stat["standard_error"],
+            "t_statistic":stat["t_statistic"],"p_value":p,"ci_lower":stat["ci_lower"],"ci_upper":stat["ci_upper"],
+            "is_significant":p.map(|p| p < options.alpha),"classification":classification.map(|c| c.0),"interpretation":classification.map(|c| c.1)});
         if options.include_sobel
             && path["path_nodes"]
                 .as_array()
@@ -106,22 +110,21 @@ pub fn mediation(
             let mediator = path["path_nodes"][1].as_str().unwrap_or("");
             let a = &summary[format!("path:{source}->{mediator}")];
             let b = &summary[format!("path:{mediator}->{target}")];
-            if a.is_object() && b.is_object() {
+            if a["original"].is_number() && b["original"].is_number() && a["standard_error"].is_number() && b["standard_error"].is_number() {
                 let a_coef = num(&a["original"]);
                 let b_coef = num(&b["original"]);
                 let denominator = (b_coef.powi(2) * num(&a["standard_error"]).powi(2)
-                    + a_coef.powi(2) * num(&b["standard_error"]).powi(2))
-                .max(1e-12)
-                .sqrt();
+                    + a_coef.powi(2) * num(&b["standard_error"]).powi(2)).sqrt();
+                if denominator <= 1e-12 { entries.push(entry); continue; }
                 let z = a_coef * b_coef / denominator;
                 let p = 2.0 * inference::normal_cdf(-z.abs());
-                entry["sobel_test"] = json!({"z_statistic":r(z),"p_value":p,"is_significant":p < 0.05,
+                entry["sobel_test"] = json!({"z_statistic":r(z),"p_value":p,"is_significant":p < options.alpha,
                     "warning":"The Sobel test assumes a normal distribution for the indirect product term, which is frequently violated in finite samples. Non-parametric bootstrapping (BCa confidence interval) is strongly recommended as the primary basis for inference."});
             }
         }
         entries.push(entry);
     }
-    let classification = classify(indirect_sig, direct_sig, indirect, direct);
+    let classification = indirect_sig.zip(direct_sig).map(|(indirect_sig, direct_sig)| classify(indirect_sig, direct_sig, indirect, direct));
     let mut mediators = Vec::<String>::new();
     for path in &specific {
         if let Some(nodes) = path["path_nodes"].as_array() {
@@ -154,7 +157,7 @@ pub fn mediation(
     Ok(
         json!({"source":source,"target":target,"direct_effect":effect_stat(direct,direct_stat,options.alpha),
         "total_indirect_effect":effect_stat(indirect,indirect_stat,options.alpha),"total_effect":{"coefficient":r(total)},
-        "direct_effect_without_mediators":auxiliary,"specific_indirect_effects":entries,"overall_classification":classification.0,"overall_interpretation":classification.1,
+        "direct_effect_without_mediators":auxiliary,"specific_indirect_effects":entries,"overall_classification":classification.map(|c| c.0),"overall_interpretation":classification.map(|c| c.1),
         "vaf_percentage":if total.abs() > 1e-12 { Some(indirect/total*100.0) } else { None },
         "vaf_note":"VAF (Variance Accounted For) is reported for informational purposes; modern guidelines rely on bootstrap confidence intervals for classification (Zhao et al. 2010; Hair et al. 2017)."}),
     )

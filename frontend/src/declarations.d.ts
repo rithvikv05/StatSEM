@@ -4,6 +4,9 @@ declare module '*/utils/model-canvas' {
   export default content;
   export const initModelCanvas: any;
   export const fitToScreen: () => void;
+  export const getCanvasZoom: () => number;
+  export const setCanvasZoom: (percent: number) => void;
+  export const subscribeCanvasZoom: (listener: () => void) => () => void;
   export const ModelCanvas: any;
   export const exportModelSpec: () => any;
   export const getModelCanvasState: () => any;

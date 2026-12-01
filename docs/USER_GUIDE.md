@@ -55,7 +55,7 @@ StatSEM is organized hierarchically:
 - Inside a workspace dashboard, click **+ New Study**.
 - Enter a study name and choose the modeling methodology:
   - **PLS-SEM** *(Active)*: Variance-based Partial Least Squares path modeling.
-  - **CB-SEM** *(Planned)*: Covariance-based maximum likelihood SEM.
+  - **CB-SEM**: Covariance-based maximum likelihood SEM. See [CB-SEM methods and supported analyses](CBSEM.md).
   - **Regression** *(Planned)*: Classical ordinary least squares path regression.
 - Once created, you can attach a dataset and create multiple model variations under the same study.
 

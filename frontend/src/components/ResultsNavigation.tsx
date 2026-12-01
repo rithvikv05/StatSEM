@@ -1,3 +1,5 @@
+import { SearchAction } from './SearchAction';
+import { structuralAnalysisTitles } from '../utils/model-families';
 import React, { useEffect, useRef, useState } from 'react';
 import { matchesResultSearch } from '../utils/result-search';
 
@@ -44,12 +46,102 @@ const MGA_PARAM_KEYS = [
 ];
 
 const CALCULATION_LABELS: Record<string, string> = {
+  ...structuralAnalysisTitles,
   pls: 'PLS-SEM', _saved_pls: 'PLS-SEM', _saved_consistent_pls: 'Consistent PLS-SEM',
   _saved_mga: 'Bootstrap MGA', _saved_consistent_mga: 'Consistent bootstrap MGA',
   _saved_permutation: 'Permutation MGA', _saved_consistent_permutation: 'Consistent permutation MGA',
+  cbsem_comparison: 'CB-SEM model comparison', cbsem_mga_comparison: 'Multigroup model comparison',
+  cbsem_pca: 'CB-SEM principal component analysis',
+  cbsem: 'CB-SEM', cbsem_bootstrap: 'CB-SEM bootstrapping',
+  cbsem_mga: 'CB-SEM multigroup analysis', cbsem_invariance: 'Measurement invariance',
   cta: 'Confirmatory tetrad analysis', ipma: 'Importance-performance analysis',
   predict: 'PLSpredict / CVPAT', pca: 'Principal component analysis',
+  ordinal_pls: 'Ordinal PLS (experimental)', ordinal_bootstrap: 'Ordinal bootstrap (experimental)',
+  experimental_fimix: 'FIMIX prototype (experimental)', experimental_pos: 'POS prototype (experimental)',
 };
+
+type ResultAvailability = Partial<Omit<ResultsNavigationProps, 'activeTab' | 'onSelect'>>;
+
+const RESULT_SEARCH_ALIASES: Record<string, string> = {
+  path_coefficients: 'structural paths beta regression coefficients',
+  total_effects: 'direct effects combined effects',
+  total_indirect_effects: 'mediation',
+  specific_indirect_effects: 'mediation',
+  r_squared: 'r2 explained variance coefficient of determination',
+  f_squared: 'f2 effect size',
+  reliability: 'cronbach alpha composite reliability rho A rho C AVE convergent validity',
+  construct_reliability: 'cronbach alpha composite reliability rho A rho C AVE convergent validity',
+  htmt: 'discriminant validity heterotrait monotrait construct distinction',
+  discriminant_htmt: 'discriminant validity heterotrait monotrait construct distinction',
+  fornell_larcker: 'discriminant validity',
+  discriminant_fornell: 'discriminant validity',
+  collinearity_inner: 'variance inflation factor predictors',
+  collinearity_outer: 'variance inflation factor indicators',
+};
+
+function standardResultGroups({ snapshot, hasRedundancy, hasSpecificIndirect, hasModeration, moderationSections = [], hasBootstrap }: ResultAvailability) {
+  return [
+    { label: 'Structural relationships', items: [
+      ['path_coefficients', 'Path coefficients'],
+      ['total_effects', 'Total effects'],
+      ['r_squared', 'R-square (R²)'],
+      ['f_squared', 'f-square (f²)'],
+    ] },
+    { label: 'Measurement quality', items: [
+      ['outer_loadings', 'Outer loadings'],
+      ['outer_weights', 'Outer weights'],
+      [snapshot ? 'construct_reliability' : 'reliability', 'Construct reliability & validity'],
+      [snapshot ? 'htmt' : 'discriminant_htmt', 'HTMT'],
+      [snapshot ? 'fornell_larcker' : 'discriminant_fornell', 'Fornell-Larcker'],
+      ...(hasRedundancy ? [['convergent_validity_redundancy', 'Convergent validity (redundancy)']] : []),
+      ['construct_scores', 'Construct scores'],
+    ] },
+    { label: hasModeration ? 'Moderation and mediation' : 'Mediation', items: [
+      ['total_indirect_effects', 'Total indirect effects'],
+      ...(hasSpecificIndirect ? [['specific_indirect_effects', 'Specific indirect effects']] : []),
+      ...(hasModeration ? moderationSections.length
+        ? moderationSections.map(({ id, label }) => [id, label])
+        : [['moderation', 'Conditional effects']] : []),
+    ] },
+    ...(hasBootstrap ? [{ label: 'Bootstrap inference', items: [['bootstrap_paths', 'Structural paths'], ['bootstrap_loadings', 'Outer loadings']] }] : []),
+    { label: 'Model diagnostics', items: [
+      ['model_fit', 'Model fit (SRMR)'],
+      ['collinearity_inner', 'Inner model VIF'],
+      ['collinearity_outer', 'Outer model VIF'],
+    ] },
+  ];
+}
+
+function mgaResultItems({ hasMicom, hasSpecificIndirect }: ResultAvailability): Array<[string, string]> {
+  return [
+    ['path_coefficients', 'Path coefficients'],
+    ...(!hasMicom ? [['total_effects', 'Total effects'], ['total_indirect_effects', 'Total indirect effects']] as Array<[string, string]> : []),
+    ...(!hasMicom && hasSpecificIndirect ? [['specific_indirect_effects', 'Specific indirect effects']] as Array<[string, string]> : []),
+    ['outer_loadings', 'Outer loadings'],
+    ['outer_weights', 'Outer weights'],
+    ...(hasMicom ? [['micom', 'MICOM (Invariance)']] as Array<[string, string]> : []),
+  ];
+
+}
+
+const MICOM_SECTIONS = [['summary', 'Summary'], ['step1', 'Configural invariance'], ['step2', 'Compositional invariance'],
+  ['step3a', 'Equal means'], ['step3b', 'Equal variances']];
+
+export function getResultExportPages(availability: ResultAvailability) {
+  const pages = availability.isMga
+    ? mgaResultItems(availability)
+      .filter(([id]) => !MGA_PARAM_KEYS.includes(id) || !availability.mgaAvailable || availability.mgaAvailable.includes(id))
+      .flatMap(([id, title]) => (id === 'micom' ? MICOM_SECTIONS : availability.hasMicom ? PERMUTATION_SUB_VIEWS : MGA_SUB_VIEWS)
+        .map(([key, label]) => ({ id: `${id}__${key}`, title: `${title} · ${label}`, group: title })))
+    : standardResultGroups(availability).flatMap(({ label, items }) =>
+      items.map(([id, title]) => ({ id, title, group: label })));
+  if (availability.hasRunDetails) pages.push({ id: 'run_details', title: 'Run details', group: 'Run details' });
+  return pages;
+}
+
+export function resultCalculationLabel(id: string) {
+  return CALCULATION_LABELS[id] || 'Statistical analysis';
+}
 
 export const ResultsNavigation: React.FC<ResultsNavigationProps> = ({
   activeTab,
@@ -99,6 +191,9 @@ export const ResultsNavigation: React.FC<ResultsNavigationProps> = ({
     };
   }, [savedOpen]);
 
+  const hasSavedCalculations = savedCalculations.length > 0;
+  const calculationTitle = (activeCalculation && CALCULATION_LABELS[activeCalculation]) || analysisTitle;
+
   const term = query.trim().toLowerCase();
   const subViews = hasMicom ? PERMUTATION_SUB_VIEWS : MGA_SUB_VIEWS;
 
@@ -107,37 +202,8 @@ export const ResultsNavigation: React.FC<ResultsNavigationProps> = ({
     ? activeTab.split('__')
     : [activeTab, subViews[0]?.[0] || ''];
 
-  const standardGroups = [
-    { label: 'Estimates', items: [
-      ['path_coefficients', 'Path coefficients'],
-      ['total_effects', 'Total effects'],
-      ['total_indirect_effects', 'Total indirect effects'],
-      ...(hasSpecificIndirect ? [['specific_indirect_effects', 'Specific indirect effects']] : []),
-      ['outer_loadings', 'Outer loadings'],
-      ['outer_weights', 'Outer weights'],
-      ['construct_scores', 'Construct scores'],
-    ] },
-    ...(hasModeration ? [{ label: 'Moderation effects', items: moderationSections.length ? moderationSections.map(({ id, label }) => [id, label]) : [['moderation', 'Conditional effects']] }] : []),
-    ...(hasBootstrap ? [{ label: 'Bootstrap inference', items: [['bootstrap_paths', 'Structural paths'], ['bootstrap_loadings', 'Outer loadings']] }] : []),
-    { label: 'Model checks', items: [
-      ['model_fit', 'Model fit (SRMR)'],
-      ['r_squared', 'R-square (R²)'],
-      ['f_squared', 'f-square (f²)'],
-      [snapshot ? 'construct_reliability' : 'reliability', 'Construct reliability & validity'],
-      ...(hasRedundancy ? [['convergent_validity_redundancy', 'Convergent validity (redundancy)']] : []),
-    ] },
-    { label: 'Discriminant validity', items: snapshot ? [['htmt', 'HTMT'], ['fornell_larcker', 'Fornell-Larcker']] : [['discriminant_htmt', 'HTMT'], ['discriminant_fornell', 'Fornell-Larcker']] },
-    { label: 'Collinearity (VIF)', items: [['collinearity_inner', 'Inner model'], ['collinearity_outer', 'Outer model']] },
-  ];
-
-  const mgaDirectItems: Array<[string, string]> = [
-    ['path_coefficients', 'Path coefficients'],
-    ...(!hasMicom ? [['total_effects', 'Total effects'], ['total_indirect_effects', 'Total indirect effects']] as Array<[string, string]> : []),
-    ...(!hasMicom && hasSpecificIndirect ? [['specific_indirect_effects', 'Specific indirect effects']] as Array<[string, string]> : []),
-    ['outer_loadings', 'Outer loadings'],
-    ['outer_weights', 'Outer weights'],
-    ...(hasMicom ? [['micom', 'MICOM (Invariance)']] as Array<[string, string]> : []),
-  ];
+  const standardGroups = standardResultGroups({ snapshot, hasRedundancy, hasSpecificIndirect, hasModeration, moderationSections, hasBootstrap });
+  const mgaDirectItems = mgaResultItems({ hasMicom, hasSpecificIndirect });
 
   // Collapse / Expand All toggle logic
   const areAllCollapsed = (isMga
@@ -190,26 +256,24 @@ export const ResultsNavigation: React.FC<ResultsNavigationProps> = ({
                   setQuery('');
                 }
               }}
-              onBlur={() => {
-                if (!query) setIsSearchOpen(false);
+              onBlur={event => {
+                if (!query && !event.relatedTarget?.matches('[data-search-action]')) setIsSearchOpen(false);
               }}
               placeholder="Filter results…"
             />
-            {query && (
-              <button
-                className="inline-search-clear"
-                type="button"
-                aria-label="Clear filter"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => setQuery('')}
-              >
-                ×
-              </button>
-            )}
           </div>
-        ) : savedCalculations.length > 0 ? (
-          <button ref={pickerButtonRef} type="button" className="results-calculation-picker__trigger" aria-expanded={savedOpen} aria-haspopup="menu" aria-label="Select saved calculation" onClick={() => setSavedOpen(open => !open)}>
-            <span>{CALCULATION_LABELS[activeCalculation || ''] || 'Select calculation'}</span>
+        ) : calculationTitle || hasSavedCalculations ? (
+          <button
+            ref={pickerButtonRef}
+            type="button"
+            className="workbench-picker__trigger"
+            disabled={!hasSavedCalculations}
+            aria-expanded={hasSavedCalculations ? savedOpen : undefined}
+            aria-haspopup={hasSavedCalculations ? 'menu' : undefined}
+            aria-label={hasSavedCalculations ? 'Select saved calculation' : undefined}
+            onClick={() => setSavedOpen(open => !open)}
+          >
+            <span>{calculationTitle || 'Select calculation'}</span>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9" /></svg>
           </button>
         ) : (
@@ -218,18 +282,16 @@ export const ResultsNavigation: React.FC<ResultsNavigationProps> = ({
           </div>
         )}
         <div className="var-sidebar__header-actions">
-          <button
+          <SearchAction
             className={`icon-btn icon-btn--sm ${isSearchOpen ? 'active' : ''}`}
-            title="Filter results"
-            type="button"
+            active={isSearchOpen}
+            label="Filter results"
             onClick={() => {
               setSavedOpen(false);
               setIsSearchOpen((open) => !open);
               if (isSearchOpen) setQuery('');
             }}
-          >
-            <span className="material-symbols-outlined">search</span>
-          </button>
+          />
           {!analysisOnly && <button
             className="icon-btn icon-btn--sm"
             title={areAllCollapsed ? 'Expand all' : 'Collapse all'}
@@ -243,16 +305,16 @@ export const ResultsNavigation: React.FC<ResultsNavigationProps> = ({
         </div>
       </div>
 
-      {savedCalculations.length > 0 && savedOpen && !isSearchOpen && (
-        <div ref={pickerRef} className="canvas-dataset-dropdown results-calculation-picker" role="menu" aria-label="Switch calculation">
+      {hasSavedCalculations && savedOpen && !isSearchOpen && (
+        <div ref={pickerRef} className="canvas-dataset-dropdown workbench-picker" role="menu" aria-label="Switch calculation">
           <div className="canvas-dataset-dropdown__header">Switch calculation</div>
           <div className="canvas-dataset-dropdown__list">
             {savedCalculations.map(id => (
               <button key={id} type="button" role="menuitemradio" aria-checked={activeCalculation === id}
-                className={`canvas-dataset-dropdown__item results-calculation-picker__item ${activeCalculation === id ? 'selected' : ''}`}
+                className={`canvas-dataset-dropdown__item workbench-picker__item ${activeCalculation === id ? 'selected' : ''}`}
                 onClick={() => { setSavedOpen(false); onSelectSavedCalculation?.(id); }}>
                 <span className="canvas-dataset-dropdown__item-name">{CALCULATION_LABELS[id] || id}</span>
-                {activeCalculation === id && <span className="material-symbols-outlined results-calculation-picker__check" aria-hidden="true">check</span>}
+                {activeCalculation === id && <span className="material-symbols-outlined workbench-picker__check" aria-hidden="true">check</span>}
               </button>
             ))}
           </div>
@@ -294,7 +356,7 @@ export const ResultsNavigation: React.FC<ResultsNavigationProps> = ({
 
                 if (id === 'micom') {
                   const open = !!term || !collapsedCategories.has(id);
-                  const items = [['summary', 'Summary'], ['step1', 'Configural invariance'], ['step2', 'Compositional invariance'], ['step3a', 'Equal means'], ['step3b', 'Equal variances']];
+                  const items = MICOM_SECTIONS;
                   return <div key={id} className="tree-section">
                     <button type="button" className="tree-section__header tree-section__toggle" aria-expanded={open} onClick={() => toggleCategoryCollapse(id)}>
                       <svg className={open ? 'open' : ''} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6" /></svg><span>{label}</span>
@@ -382,7 +444,7 @@ export const ResultsNavigation: React.FC<ResultsNavigationProps> = ({
               .map(group => ({
                 ...group,
                 items: group.items.filter(([id, label]) =>
-                  !term || matchesResultSearch(term, label, id.replaceAll('_', ' '))
+                  !term || matchesResultSearch(term, label, group.label, id.replaceAll('_', ' '), RESULT_SEARCH_ALIASES[id] ?? '')
                 ),
               }))
               .filter(group => group.items.length > 0)

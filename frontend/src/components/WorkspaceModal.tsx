@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { useStore } from '../store';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../utils/api';
@@ -242,7 +243,7 @@ const WorkspaceModal = ({
     }
   };
 
-  return (
+  return createPortal(
     <div 
       className="modal-overlay active" 
       id="modal-overlay" 
@@ -434,7 +435,8 @@ const WorkspaceModal = ({
           </div>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };
 

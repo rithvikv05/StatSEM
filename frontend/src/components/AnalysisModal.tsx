@@ -1,3 +1,4 @@
+import { isStructuralAnalysis, structuralAnalysisTitles } from '../utils/model-families';
 import React, { useState, useMemo } from 'react';
 import { api } from '../utils/api';
 import type { ModelSpec } from '../utils/api';
@@ -15,6 +16,8 @@ export interface AnalysisModalProps {
   modelId?: string;
   datasetId?: string;
   spec?: ModelSpec;
+  comparisonModels?: { id: string; name: string }[];
+  diagramLayout?: unknown;
   dataGroups?: DataGroup[];
   datasetHeaders?: string[];
   datasetRows?: unknown[][];
@@ -24,10 +27,21 @@ export interface AnalysisModalProps {
 }
 
 const titles: Record<string, string> = {
-  ipma: 'Importance-Performance Map Analysis (IPMA)',
-  cta: 'Confirmatory Tetrad Analysis (CTA)',
+  ...structuralAnalysisTitles,
+  cbsem_comparison: 'CB-SEM model comparison', cbsem_mga_comparison: 'Multigroup model comparison',
+  cbsem_pca: 'CB-SEM principal component analysis',
+  cbsem: 'Covariance-based structural equation modeling',
+  cbsem_bootstrap: 'CB-SEM bootstrapping',
+  cbsem_mga: 'CB-SEM multigroup analysis',
+  cbsem_invariance: 'CB-SEM measurement invariance',
+  ipma: 'Importance-performance map analysis (IPMA)',
+  cta: 'Confirmatory tetrad analysis (CTA)',
   predict: 'PLSpredict / CVPAT',
-  pca: 'Principal Component Analysis (PCA)',
+  pca: 'Principal component analysis (PCA)',
+  ordinal_pls: 'Ordinal PLS (experimental)',
+  ordinal_bootstrap: 'Ordinal bootstrap (experimental)',
+  experimental_fimix: 'FIMIX prototype (experimental)',
+  experimental_pos: 'POS prototype (experimental)',
 };
 
 export const AnalysisModal: React.FC<AnalysisModalProps> = ({
@@ -38,6 +52,8 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
   modelId = 'default',
   datasetId,
   spec,
+  comparisonModels = [],
+  diagramLayout,
   dataGroups = [],
   datasetHeaders = [],
   datasetRows = [],
@@ -100,7 +116,35 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
   const [antecedents, setAntecedents] = useState<'direct' | 'early'>('direct');
   const [predictRandomSeed, setPredictRandomSeed] = useState(false);
   const [predictSeed, setPredictSeed] = useState(42);
+  const [ordinalColumns, setOrdinalColumns] = useState<string[]>(() => indicators.map(i => i.label));
+  const [segments, setSegments] = useState(2);
+  const [prototypeSeed, setPrototypeSeed] = useState(42);
+  const [ordinalSamples, setOrdinalSamples] = useState(100);
 
+  const [correlateExogenous, setCorrelateExogenous] = useState(false);
+  const [groupColumn, setGroupColumn] = useState('');
+  const [cbsemMaxIterations, setCbsemMaxIterations] = useState(1000);
+  const [cbsemGradient, setCbsemGradient] = useState(1e-7);
+  const [cbsemObjective, setCbsemObjective] = useState(1e-9);
+  const [cbsemInterval, setCbsemInterval] = useState<'bias_corrected' | 'percentile'>('bias_corrected');
+  const [otherModelId, setOtherModelId] = useState('');
+  const [cbsemMissing, setCbsemMissing] = useState<'listwise' | 'none'>('listwise');
+  const isCbsem = analysisType.startsWith('cbsem');
+  const usesGroups = ['cbsem_mga', 'cbsem_invariance', 'cbsem_mga_comparison'].includes(analysisType);
+  const comparesModels = analysisType.endsWith('_comparison');
+  const structural = isStructuralAnalysis(analysisType);
+  const isGsca = analysisType.startsWith('gsca');
+  const isPath = analysisType.startsWith('path_');
+  const isLogistic = analysisType === 'logistic_regression';
+  const isNca = analysisType.startsWith('regression_nca');
+  const resamples = analysisType.endsWith('_bootstrap') || analysisType.endsWith('_permutation');
+  const [metric, setMetric] = useState(isPath ? 'centered' : 'raw');
+  const [intercept, setIntercept] = useState(spec?.regression_intercept !== false);
+  const [useControls, setUseControls] = useState(true);
+  const [individual, setIndividual] = useState(false);
+  const [weights, setWeights] = useState<Record<string, string>>({});
+  const [structuralSamples, setStructuralSamples] = useState(500);
+  const [ncaLevels, setNcaLevels] = useState(10);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState('');
 
@@ -124,7 +168,11 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
   if (!isOpen) return null;
 
   const getTabs = () => {
+    if (structural) return [{ id: analysisType, label: 'Analysis setup' }];
+    if (isCbsem) return [{ id: analysisType, label: 'CB-SEM setup' }];
     switch (analysisType) {
+      case 'ordinal_pls': case 'ordinal_bootstrap': case 'experimental_fimix': case 'experimental_pos':
+        return [{ id: analysisType, label: 'Experimental setup' }];
       case 'cta':
         return [
           { id: 'cta', label: 'CTA setup' },
@@ -182,7 +230,7 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
         }
       }
 
-      const missingTreatmentKey = (dataSetup.missing_treatment === 'casewise' || dataSetup.missing_treatment === 'pairwise')
+      const missingTreatmentKey = dataSetup.missing_treatment === 'casewise'
         ? 'listwise'
         : (dataSetup.missing_treatment as any);
 
@@ -201,7 +249,7 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
           individual_initial_weights: !['cta', 'pca'].includes(analysisType) && plsSetup.initial_weights === 'individual'
             ? plsSetup.individual_initial_weights
             : null,
-          missing_treatment: ['predict', 'pca', 'cta'].includes(analysisType) ? 'listwise' : missingTreatmentKey,
+          missing_treatment: ['pca', 'cta'].includes(analysisType) ? 'listwise' : missingTreatmentKey,
           ipma_predecessors: ipmaPredecessors,
           data_filter: effectiveFilter,
           weight_column: analysisType === 'predict' ? null : dataSetup.weight_column,
@@ -209,7 +257,36 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
       };
 
       let res: { error?: string; results?: unknown };
-      switch (analysisType) {
+      if (isStructuralAnalysis(analysisType)) {
+        if (!datasetId || !spec) throw new Error('Select a saved dataset and build the model first.');
+        if (!Number.isSafeInteger(prototypeSeed) || prototypeSeed < 0) throw new Error('Enter a nonnegative whole number for the seed.');
+        const initial = individual ? Object.fromEntries(indicators.map(({ id, label }) => {
+          const value = weights[id] ?? '1';
+          if (!value.trim() || !Number.isFinite(Number(value))) throw new Error(`Enter a finite initial weight for ${label}.`);
+          return [id, Number(value)];
+        })) : null;
+        res = await api.analyzeStructural({ projectPath, modelId, datasetId, spec: { ...spec, dataset_id: datasetId }, diagramLayout, type: analysisType,
+          settings: { missing_treatment: cbsemMissing, metric, intercept, use_controls: useControls, initial_weights: initial },
+          options: { ...(isNca ? { levels: ncaLevels } : {}), ...(resamples ? { samples: structuralSamples, seed: prototypeSeed, interval: cbsemInterval } : {}) },
+        });
+      } else switch (analysisType) {
+        case 'cbsem': case 'cbsem_bootstrap': case 'cbsem_mga': case 'cbsem_invariance': case 'cbsem_comparison': case 'cbsem_mga_comparison': case 'cbsem_pca':
+          if (!datasetId) throw new Error('Select a saved dataset before running CB-SEM.');
+          if (comparesModels && !otherModelId) throw new Error('Choose a saved CB-SEM model to compare.');
+          if (usesGroups && !groupColumn) throw new Error('Choose the dataset column that defines the groups.');
+          if (analysisType === 'cbsem_bootstrap' && (!Number.isSafeInteger(prototypeSeed) || prototypeSeed < 0)) throw new Error('Enter a nonnegative whole number for the seed.');
+          res = await api.analyzeCbsem({
+            projectPath, modelId, datasetId, spec: spec ? { ...spec, dataset_id: datasetId } : undefined, diagramLayout, type: analysisType,
+            settings: { missing_treatment: analysisType === 'cbsem_pca' ? 'listwise' : cbsemMissing, correlate_exogenous: correlateExogenous, max_iterations: cbsemMaxIterations, gradient_tolerance: cbsemGradient, objective_tolerance: cbsemObjective },
+            options: { ...(usesGroups ? { group_column: groupColumn } : {}), ...(comparesModels ? { other_model_id: otherModelId } : {}), ...(analysisType === 'cbsem_bootstrap' ? { samples: ordinalSamples, seed: prototypeSeed, interval: cbsemInterval } : {}) },
+          });
+          break;
+        case 'ordinal_pls': case 'ordinal_bootstrap': case 'experimental_fimix': case 'experimental_pos': {
+          if (analysisType.startsWith('ordinal_') && !ordinalColumns.length) throw new Error('Select at least one ordinal indicator.');
+          const options: Record<string, number> | undefined = analysisType === 'ordinal_bootstrap' ? { samples: ordinalSamples, seed: prototypeSeed } : analysisType === 'experimental_fimix' ? { segments, starts: 5, seed: prototypeSeed } : analysisType === 'experimental_pos' ? { segments, starts: 1, max_evaluations: 100, seed: prototypeSeed } : undefined;
+          res = await api.analyzePrototype({ projectPath, modelId, datasetId, spec, columns: datasetHeaders, rows: datasetRows, type: analysisType, ordinalColumns, options });
+          break;
+        }
         case 'pca':
           res = await api.analyzePca(shared);
           break;
@@ -299,7 +376,110 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
             />
           )}
 
+          {structural && <div style={{ display: 'grid', gap: 14 }}>
+            <p className="calculation-note">{isGsca
+              ? 'Estimate component weights, loadings and paths jointly from standardized reflective indicators.'
+              : isPath ? 'Average each component’s indicators and fit one regression for each outcome.'
+              : isNca ? 'Estimate ceiling lines for each predictor and the observed outcome.'
+              : isLogistic ? 'Use a binary outcome coded 0 and 1. Coefficients describe the log odds of class 1.'
+              : 'Fit an ordinary least squares regression with one observed outcome.'}</p>
+            {isGsca && <>
+              <label className="modal__field"><span className="modal__label">Initial weights</span>
+                <select className="modal__input" value={individual ? 'individual' : 'default'} onChange={e => setIndividual(e.target.value === 'individual')}>
+                  <option value="default">Default (equal weights)</option><option value="individual">Individual</option>
+                </select>
+              </label>
+              {individual && <div style={{ maxHeight: 180, overflowY: 'auto' }}>{indicators.map(({ id, label }) => <label key={id} className="modal__field">
+                <span className="modal__label">{label}</span><input className="modal__input" type="number" step="any" value={weights[id] ?? '1'} onChange={e => setWeights(previous => ({ ...previous, [id]: e.target.value }))} />
+              </label>)}</div>}
+            </>}
+            {!isGsca && !isNca && !isLogistic && <label className="modal__field"><span className="modal__label">Data metric</span>
+              <select className="modal__input" value={metric} onChange={e => setMetric(e.target.value)}>
+                <option value="raw">Unstandardized</option><option value="centered">Mean centered</option><option value="standardized">Standardized</option>
+              </select>
+            </label>}
+            {!isGsca && !isPath && !isNca && <label className="calculation-check"><Checkbox checked={intercept} onChange={setIntercept} /> Include intercept</label>}
+            {isPath && <label className="calculation-check" title="Mark controls from the variable’s canvas menu and connect them to the equations they should adjust."><Checkbox checked={useControls} onChange={setUseControls} /> Include control variables</label>}
+            <label className="modal__field"><span className="modal__label">Missing observations</span>
+              <select className="modal__input" value={cbsemMissing} onChange={e => setCbsemMissing(e.target.value === 'none' ? 'none' : 'listwise')}>
+                <option value="listwise">Exclude incomplete rows</option><option value="none">Require complete data</option>
+              </select>
+            </label>
+            {isNca && <label className="modal__field"><span className="modal__label">Bottleneck table steps</span>
+              <input className="modal__input" type="number" min={2} max={100} value={ncaLevels} onChange={e => setNcaLevels(Number(e.target.value))} />
+            </label>}
+            {resamples && <>
+              <label className="modal__field"><span className="modal__label">{isNca ? 'Permutations' : 'Bootstrap samples'}</span>
+                <input className="modal__input" type="number" min={100} max={isNca ? 10000 : 5000} value={structuralSamples} onChange={e => setStructuralSamples(Number(e.target.value))} />
+              </label>
+              <label className="modal__field"><span className="modal__label">Seed</span><input className="modal__input" type="number" min={0} value={prototypeSeed} onChange={e => setPrototypeSeed(Number(e.target.value))} /></label>
+              {!isNca && <label className="modal__field"><span className="modal__label">95% confidence interval</span>
+                <select className="modal__input" value={cbsemInterval} onChange={e => setCbsemInterval(e.target.value === 'percentile' ? 'percentile' : 'bias_corrected')}>
+                  <option value="percentile">Percentile</option><option value="bias_corrected">Bias-corrected percentile</option>
+                </select>
+              </label>}
+            </>}
+          </div>}
+          {isCbsem && <div style={{ display: 'grid', gap: 14 }}>
+            <p className="calculation-note">{analysisType === 'cbsem_pca' ? 'Decompose the indicator correlation matrix for the full model and each factor with multiple indicators. Uses one common set of complete rows.'
+              : comparesModels ? 'Compare two saved CB-SEM specifications on the same dataset and indicator set.'
+              : analysisType === 'cbsem_invariance'
+              ? 'Fit configural, metric, scalar and strict models across groups. Use a CFA without structural paths.'
+              : analysisType === 'cbsem_mga'
+                ? 'Test equality of structural paths across groups under equal factor loadings.'
+                : analysisType === 'cbsem_bootstrap'
+                  ? 'Resample complete observations and refit the model to estimate 95% confidence intervals.'
+                  : 'Fit a reflective factor model to the observed covariance matrix using normal-theory maximum likelihood.'}</p>
+            {analysisType !== 'cbsem_pca' && <>
+            <label className="modal__field" title="Maximum number of optimizer steps before a fit is marked as unconverged."><span className="modal__label">Maximum iterations</span><input className="modal__input" type="number" min={10} max={5000} value={cbsemMaxIterations} onChange={e => setCbsemMaxIterations(Number(e.target.value))} /></label>
+            <label className="modal__field" title="The largest absolute gradient component must be at or below this value."><span className="modal__label">Gradient tolerance</span>
+              <select className="modal__input" value={cbsemGradient} onChange={e => setCbsemGradient(Number(e.target.value))}>
+                {[1e-6, 1e-7, 1e-8, 1e-9].map(value => <option key={value} value={value}>{value.toExponential()}</option>)}
+              </select>
+            </label>
+            <label className="modal__field" title="The absolute objective change must be at or below this value, in addition to the gradient criterion."><span className="modal__label">Objective tolerance</span>
+              <select className="modal__input" value={cbsemObjective} onChange={e => setCbsemObjective(Number(e.target.value))}>
+                {[1e-7, 1e-8, 1e-9, 1e-10].map(value => <option key={value} value={value}>{value.toExponential()}</option>)}
+              </select>
+            </label>
+            <label className="calculation-check" title="When enabled, estimate covariance between every pair of factors without incoming structural paths."><Checkbox checked={correlateExogenous} onChange={setCorrelateExogenous} /> Estimate covariances among exogenous factors</label>
+            <label className="modal__field"><span className="modal__label">Missing observations</span>
+              <select className="modal__input" value={cbsemMissing} onChange={e => setCbsemMissing(e.target.value === 'none' ? 'none' : 'listwise')}>
+                <option value="listwise">Exclude incomplete rows</option><option value="none">Require complete data</option>
+              </select>
+            </label>
+            </>}
+            {comparesModels && <label className="modal__field"><span className="modal__label">Comparison model</span>
+              <select className="modal__input" value={otherModelId} onChange={e => setOtherModelId(e.target.value)}>
+                <option value="">{comparisonModels.length ? 'Choose a model' : 'No other CB-SEM models in this study'}</option>
+                {comparisonModels.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
+              </select>
+            </label>}
+            {usesGroups && <label className="modal__field" title="Each distinct value of this variable defines one independent group.">
+              <span className="modal__label">Group variable</span>
+              <select className="modal__input" value={groupColumn} onChange={e => setGroupColumn(e.target.value)}>
+                <option value="">Choose a variable</option>{datasetHeaders.filter(column => !indicators.some(indicator => indicator.label === column)).map(column => <option key={column} value={column}>{column}</option>)}
+              </select>
+            </label>}
+            {analysisType === 'cbsem_bootstrap' && <>
+              <label className="modal__field"><span className="modal__label">Confidence interval method</span>
+                <select className="modal__input" value={cbsemInterval} onChange={e => setCbsemInterval(e.target.value === 'percentile' ? 'percentile' : 'bias_corrected')}>
+                  <option value="bias_corrected">Bias-corrected percentile</option><option value="percentile">Percentile</option>
+                </select>
+              </label>
+              <label className="modal__field"><span className="modal__label">Bootstrap samples (100–1,000)</span><input className="modal__input" type="number" min={100} max={1000} value={ordinalSamples} onChange={e => setOrdinalSamples(Number(e.target.value))} /></label>
+              <label className="modal__field"><span className="modal__label">Seed</span><input className="modal__input" type="number" min={0} value={prototypeSeed} onChange={e => setPrototypeSeed(Number(e.target.value))} /></label>
+            </>}
+          </div>}
           {/* CTA setup */}
+          {['ordinal_pls', 'ordinal_bootstrap', 'experimental_fimix', 'experimental_pos'].includes(activeTab) && <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <p className="calculation-note">Experimental: results are under validation. Complete cases are used. Review the limitations shown with the results.</p>
+            {activeTab.startsWith('ordinal_') && <><p className="calculation-note">Select ordinal indicators; unselected indicators are treated as continuous. Ordinal PLSc and model-fit measures are not available.</p>
+              <div style={{ maxHeight: 220, overflowY: 'auto' }}>{indicators.map(ind => <label key={ind.id} className="calculation-check"><Checkbox checked={ordinalColumns.includes(ind.label)} onChange={checked => setOrdinalColumns(previous => checked ? [...new Set([...previous, ind.label])] : previous.filter(v => v !== ind.label))} /> {ind.label}</label>)}</div></>}
+            {activeTab === 'ordinal_bootstrap' && <label className="modal__field"><span className="modal__label">Bootstrap samples (20–1000)</span><input className="modal__input" type="number" min={20} max={1000} value={ordinalSamples} onChange={e => setOrdinalSamples(Number(e.target.value))} /></label>}
+            {activeTab.startsWith('experimental_') && <><p className="calculation-note">{activeTab === 'experimental_fimix' ? 'Fixed-overall-score structural mixture; it is not a complete FIMIX-PLS implementation.' : 'Bounded in-sample R² search; it is not the complete published PLS-POS procedure and supports up to 250 cases.'}</p><label className="modal__field"><span className="modal__label">Segments</span><input className="modal__input" type="number" min={2} max={10} value={segments} onChange={e => setSegments(Number(e.target.value))} /></label></>}
+            {activeTab !== 'ordinal_pls' && <label className="modal__field"><span className="modal__label">Seed</span><input className="modal__input" type="number" min={0} value={prototypeSeed} onChange={e => setPrototypeSeed(Number(e.target.value))} /></label>}
+          </div>}
           {activeTab === 'cta' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <label className="modal__field" style={{ marginBottom: 0 }}>
@@ -548,6 +728,7 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
               dataGroups={dataGroups}
               datasetHeaders={datasetHeaders}
               hideWeightingVector={analysisType === 'predict'}
+              completeCasesOnly={analysisType === 'pca' || analysisType === 'cta'}
             />
           )}
         </div>

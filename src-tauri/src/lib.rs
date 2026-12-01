@@ -1,4 +1,6 @@
 mod backend_runner;
+#[path = "../../backend-rust/src/external_url.rs"]
+mod external_url;
 // mod license;
 #[cfg(target_os = "macos")]
 mod macos_titlebar;
@@ -12,19 +14,7 @@ fn desktop_platform() -> &'static str {
 
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(&url).spawn();
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("cmd").args(["/c", "start", "", &url]).spawn();
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
-    }
-    Ok(())
+    external_url::open_external(&url)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

@@ -54,6 +54,7 @@ impl PlsSettings {
         match self.missing_values.trim().to_lowercase().as_str() {
             "casewise" | "listwise" => "listwise",
             "pairwise" => "pairwise",
+            "none" => "none",
             _ => "mean",
         }
     }
@@ -70,8 +71,11 @@ impl PlsSettings {
             return Err("stopCriterionExponent must be between 3 and 12".into());
         }
         let mv = self.missing_values.trim().to_lowercase();
-        if !["mean", "casewise", "listwise", "pairwise"].contains(&mv.as_str()) {
+        if !["mean", "casewise", "listwise", "pairwise", "none"].contains(&mv.as_str()) {
             return Err(format!("Unsupported missingValues mode: {}", self.missing_values));
+        }
+        if mv == "pairwise" {
+            return Err("Pairwise deletion is not supported by the PLS analysis pipeline; choose mean replacement or casewise deletion.".into());
         }
         Ok(())
     }
@@ -357,18 +361,18 @@ fn extract_pls_result(raw: &Value, orig_spec: &Value) -> Result<PlsResult, Strin
             .map(|iid| {
                 raw["measurement"]["outer_weights"][&block.id][iid]
                     .as_f64()
-                    .unwrap_or(0.0)
+                    .ok_or_else(|| format!("Missing weight for {}: {iid}", block.id))
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         let l_vec: Vec<f64> = block
             .indicators
             .iter()
             .map(|iid| {
                 raw["measurement"]["outer_loadings"][&block.id][iid]
                     .as_f64()
-                    .unwrap_or(0.0)
+                    .ok_or_else(|| format!("Missing loading for {}: {iid}", block.id))
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         weights.insert(block.id.clone(), w_vec);
         loadings.insert(block.id.clone(), l_vec);
     }
@@ -390,7 +394,7 @@ fn extract_pls_result(raw: &Value, orig_spec: &Value) -> Result<PlsResult, Strin
         if seen_paths.insert(key.clone()) {
             let val = raw["structural"]["path_coefficients"][to][from]
                 .as_f64()
-                .unwrap_or(0.0);
+                .ok_or_else(|| format!("Missing path estimate: {from} -> {to}"))?;
             paths.insert(key, val);
             path_order.push([from.clone(), to.clone()]);
         }
@@ -659,7 +663,7 @@ pub fn run_bootstrap_with_control(
         sign_alignment: None,
         alpha: None,
         model_settings: json!({
-            "missing_treatment": if settings.missing_treatment_key() == "listwise" { "listwise" } else { "mean" },
+            "missing_treatment": settings.missing_treatment_key(),
         }),
         ..bootstrap::Options::default()
     };
@@ -698,12 +702,12 @@ pub fn run_bootstrap_with_control(
         let Some(row) = row_val.as_array() else {
             continue;
         };
-        let get_val = |key: &str| -> f64 {
+        let get_val = |key: &str| -> Result<f64, String> {
             param_index
                 .get(key)
                 .and_then(|&idx| row.get(idx))
                 .and_then(Value::as_f64)
-                .unwrap_or(0.0)
+                .ok_or_else(|| format!("Missing bootstrap estimate for {key}"))
         };
 
         let mut weights = BTreeMap::new();
@@ -718,20 +722,20 @@ pub fn run_bootstrap_with_control(
                 c.clone(),
                 inds.iter()
                     .map(|iid| get_val(&format!("weight:{c}->{iid}")))
-                    .collect(),
+                    .collect::<Result<_, _>>()?,
             );
             loadings.insert(
                 c.clone(),
                 inds.iter()
                     .map(|iid| get_val(&format!("loading:{c}->{iid}")))
-                    .collect(),
+                    .collect::<Result<_, _>>()?,
             );
         }
 
         let mut paths = BTreeMap::new();
         for [from, to] in &original.path_order {
             let key = format!("{from}->{to}");
-            paths.insert(key, get_val(&format!("path:{from}->{to}")));
+            paths.insert(key, get_val(&format!("path:{from}->{to}"))?);
         }
 
         samples.push(align_sample_signs(

@@ -55,6 +55,8 @@ export interface FitData {
 }
 
 export interface ResultsData {
+  diagnostics?: string[];
+  warnings?: string[];
   fit?: FitData;
   model_fit?: FitData;
   effects_decomposition?: { specific_indirect?: IndirectPath[] };

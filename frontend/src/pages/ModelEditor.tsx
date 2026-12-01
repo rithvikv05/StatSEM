@@ -1,3 +1,12 @@
+import { EditableCanvasZoom } from '../components/CanvasZoomControl';
+import { ResultsExportMenu } from '../components/ResultsExportMenu';
+import { SearchAction } from '../components/SearchAction';
+import { allResultSections, currentResultSections, type ResultExportFormat } from '../utils/resultExport';
+import { exportResultFile, type ReportConfig } from '../utils/reportGenerator';
+import { NodeAppearance, type NodeStyle } from '../components/NodeAppearance';
+import { ConnectionAppearance, type ConnectionStyle } from '../components/ConnectionAppearance';
+import { PathTemplateModal } from '../components/PathTemplateModal';
+import { familyAnalyses, isStructuralAnalysis, modelFamily } from '../utils/model-families';
 import { ModelCalculationModal } from '../components/ModelCalculationModal';
 import type { ModelCalculationSettings } from '../components/ModelCalculationModal';
 import React, { useEffect, useState, useRef, useMemo } from 'react';
@@ -8,7 +17,7 @@ import { BootstrapModal } from '../components/BootstrapModal';
 import { AnalysisModal } from '../components/AnalysisModal';
 import { CalculationMenu } from '../components/CalculationMenu';
 import { ModelFitResults } from '../components/ModelFitResults';
-import { ResultsNavigation } from '../components/ResultsNavigation';
+import { ResultsNavigation, getResultExportPages, resultCalculationLabel } from '../components/ResultsNavigation';
 import { SpecificIndirectResults } from '../components/SpecificIndirectResults';
 import { ModerationDetails, moderationSections } from '../components/ModerationDetails';
 import { RunDetails } from '../components/RunDetails';
@@ -19,8 +28,7 @@ import { CollinearityResults } from '../components/CollinearityResults';
 import RedundancyWizardModal from '../components/RedundancyWizardModal';
 import { DiagramExportModal } from '../components/DiagramExportModal';
 import { ReportExportModal } from '../components/ReportExportModal';
-import { compileReportData } from '../utils/reportGenerator';
-import { collectVisibleReportTables, copyAllTablesFromContainer } from '../utils/tableExport';
+import { copyAllTablesFromContainer } from '../utils/tableExport';
 import { PermutationDialog } from '../mga/PermutationDialog';
 import { MgaDialog } from '../mga/MgaDialog';
 import { MgaActiveTableView } from '../mga/MgaActiveTableView';
@@ -34,7 +42,7 @@ import { makeResultIndicatorNames } from '../utils/result-indicator-names';
 
 import {
   Upload, Trash2, RotateCcw, AlertTriangle, History, Check,
-  GitCompare, Copy, Download
+  GitCompare, Copy, Download, Save
 } from 'lucide-react';
 import AppSidebar from '../components/AppSidebar';
 import '../model-canvas.css';
@@ -112,18 +120,20 @@ function isModelTopologyEqual(specA: any, specB: any): boolean {
   const cA = (specA.constructs || []).map((c: any) => {
     const rawType = typeof c.type === 'string' ? c.type : (c.type?.value || 'reflective');
     const inds = (c.indicators || []).slice().sort().join(',');
-    return `${c.id}:${rawType.toLowerCase()}:${inds}`;
+    return `${c.id}:${rawType.toLowerCase()}:${inds}:${Boolean(c.is_control)}`;
   }).sort();
 
   const cB = (specB.constructs || []).map((c: any) => {
     const rawType = typeof c.type === 'string' ? c.type : (c.type?.value || 'reflective');
     const inds = (c.indicators || []).slice().sort().join(',');
-    return `${c.id}:${rawType.toLowerCase()}:${inds}`;
+    return `${c.id}:${rawType.toLowerCase()}:${inds}:${Boolean(c.is_control)}`;
   }).sort();
 
   if (cA.length !== cB.length || cA.some((val: string, idx: number) => val !== cB[idx])) {
     return false;
   }
+
+  if ((specA.regression_intercept !== false) !== (specB.regression_intercept !== false)) return false;
 
   // 2. Indicators
   const iA = (specA.indicators || []).map((i: any) => `${i.id}:${i.column || i.name || i.id}`).sort();
@@ -144,6 +154,7 @@ function isModelTopologyEqual(specA: any, specB: any): boolean {
     ['moderating_effects', ['id', 'source', 'target', 'moderator', 'method', 'standardize', 'attachToModId']],
     ['quadratic_effects', ['id', 'predictor_construct', 'target_construct']],
     ['gaussian_copulas', ['id', 'source_construct', 'target_construct']],
+    ['cbsem_covariances', ['from', 'to']],
   ] as Array<[string, string[]]>) {
     const normalize = (spec: any) => (spec[key] || []).map((effect: any) => JSON.stringify(fields.map(field => effect[field] ?? null))).sort();
     const left = normalize(specA);
@@ -155,8 +166,8 @@ function isModelTopologyEqual(specA: any, specB: any): boolean {
 }
 
 function calculationList(analyses: string[]): string[] {
-  const allowed = new Set(['pls', '_saved_consistent_pls', '_saved_mga', '_saved_consistent_mga', '_saved_permutation', '_saved_consistent_permutation', 'cta', 'ipma', 'predict', 'pca']);
-  return Array.from(new Set(analyses.map(id => id === '_saved_bootstrap' ? 'pls' : id === '_saved_consistent_bootstrap' ? '_saved_consistent_pls' : id === '_saved_pls' && !analyses.includes('pls') ? 'pls' : id).filter(id => allowed.has(id))));
+  const allowed = new Set(['pls', '_saved_consistent_pls', '_saved_mga', '_saved_consistent_mga', '_saved_permutation', '_saved_consistent_permutation', 'cta', 'ipma', 'predict', 'pca', 'cbsem', 'cbsem_bootstrap', 'cbsem_mga', 'cbsem_invariance', 'cbsem_mga_comparison', 'cbsem_comparison', 'cbsem_pca', 'ordinal_pls', 'ordinal_bootstrap', 'experimental_fimix', 'experimental_pos']);
+  return Array.from(new Set(analyses.map(id => id === '_saved_bootstrap' ? 'pls' : id === '_saved_consistent_bootstrap' ? '_saved_consistent_pls' : id === '_saved_pls' && !analyses.includes('pls') ? 'pls' : id).filter(id => allowed.has(id) || isStructuralAnalysis(id))));
 }
 
 const ModelEditor = () => {
@@ -196,6 +207,11 @@ const ModelEditor = () => {
   const activeWorkspace = workspaces.find(w => w.id === (currentTab?.workspaceId || activeWorkspaceId));
   const activeStudy = studies.find(s => s.id === effectiveStudyId);
   const activeModel = models.find(model => model.id === effectiveModelId);
+  const family = modelFamily(activeModel?.type);
+  const isCbsem = family === 'CB-SEM';
+  const isRegression = family === 'Regression';
+  const isStandaloneFamily = family !== 'PLS-SEM';
+  const isStructured = Boolean(familyAnalyses[family]);
   const isCanvasLoadingRef = useRef(true);
   const suppressStaleCheckRef = useRef(true);
 
@@ -253,15 +269,27 @@ const ModelEditor = () => {
   const [mgaConsistent, setMgaConsistent] = useState(false);
   const [mgaCanvasMode, setMgaCanvasMode] = useState<'group_a' | 'group_b' | 'difference'>('group_a');
   const [isAnalysisModalOpen, setIsAnalysisModalOpen] = useState(false);
+  const [savingGscaScores, setSavingGscaScores] = useState(false);
+  const [showPathTemplate, setShowPathTemplate] = useState(false);
   const [analysisModalType, setAnalysisModalType] = useState<string>('predict');
   const [analysisResultsMap, setAnalysisResultsMap] = useState<Record<string, any>>({});
   const [availableAnalyses, setAvailableAnalyses] = useState<string[]>([]);
   const [savedCalculations, setSavedCalculations] = useState<string[]>([]);
-  const [activeCalculation, setActiveCalculation] = useState(() => currentTab?.resultCalculation === '_saved_bootstrap' ? 'pls' : currentTab?.resultCalculation === '_saved_consistent_bootstrap' ? '_saved_consistent_pls' : (currentTab?.resultCalculation || 'pls'));
+  const [activeCalculation, setActiveCalculation] = useState(() => {
+    const savedCalculation = currentTab?.resultCalculation;
+    if (savedCalculation === '_saved_bootstrap') return 'pls';
+    if (savedCalculation === '_saved_consistent_bootstrap') return '_saved_consistent_pls';
+    return savedCalculation || (isCbsem ? 'cbsem' : familyAnalyses[family]?.[0] ?? 'pls');
+  });
   const openCurrentCalculationSettings = () => {
     if (['bootstrap_significance', 'bootstrap_paths', 'bootstrap_loadings'].includes(activeResultTab)) {
       setBootstrapConsistent(activeCalculation === '_saved_consistent_pls' || activeCalculation === '_saved_consistent_bootstrap');
       setIsBootstrapModalOpen(true);
+      return;
+    }
+    if (isStructuralAnalysis(activeCalculation)) {
+      setAnalysisModalType(activeCalculation);
+      setIsAnalysisModalOpen(true);
       return;
     }
     switch (activeCalculation) {
@@ -286,7 +314,7 @@ const ModelEditor = () => {
         setPermutationConsistent(activeCalculation === '_saved_consistent_permutation');
         setIsPermutationModalOpen(true);
         break;
-      case 'cta': case 'ipma': case 'predict': case 'pca':
+      case 'cta': case 'ipma': case 'predict': case 'pca': case 'cbsem': case 'cbsem_bootstrap': case 'cbsem_mga': case 'cbsem_invariance': case 'cbsem_mga_comparison': case 'cbsem_comparison': case 'cbsem_pca': case 'ordinal_pls': case 'ordinal_bootstrap': case 'experimental_fimix': case 'experimental_pos':
         setAnalysisModalType(activeCalculation);
         setIsAnalysisModalOpen(true);
         break;
@@ -342,7 +370,14 @@ const ModelEditor = () => {
       void api.listProjectAnalyses(projectPath, effectiveModelId || undefined).then(async analyses => {
         if (cancelled) return;
         setSavedCalculations(calculationList(analyses));
-        const visibleAnalyses = analyses.filter(id => id !== 'pls' && !id.startsWith('_saved_'));
+        const visibleAnalyses = analyses.filter(id => isStructured ? (familyAnalyses[family] || []).some(value => value === id) : isCbsem ? id.startsWith('cbsem') : id !== 'pls' && !id.startsWith('_saved_'));
+        if (isStandaloneFamily && visibleAnalyses.length) {
+          const id = currentTab?.resultCalculation && visibleAnalyses.includes(currentTab.resultCalculation)
+            ? currentTab.resultCalculation : visibleAnalyses[0];
+          setActiveCalculation(id);
+          const savedTab = currentTab?.resultSection;
+          setActiveResultTab(savedTab?.startsWith('analysis_') && currentTab?.resultCalculation === id ? savedTab : `analysis_${id}`);
+        }
         setAvailableAnalyses(previous => Array.from(new Set([...previous, ...visibleAnalyses])));
         const saved = await Promise.all(visibleAnalyses.map(async id => ({
           id,
@@ -350,11 +385,28 @@ const ModelEditor = () => {
         })));
         if (cancelled) return;
         setAnalysisResultsMap(previous => ({ ...Object.fromEntries(saved.filter(({ response }) => response.results != null).map(({ id, response }) => [id, response.results])), ...previous }));
-        setAnalysisStale(previous => ({ ...Object.fromEntries(saved.filter(({ response }) => response.results != null).map(({ id }) => [id, false])), ...previous }));
+        setAnalysisStale(previous => ({ ...Object.fromEntries(saved.filter(({ response }) => response.results != null).map(({ id, response }) => [id, Boolean(response.stale)])), ...previous }));
       });
     }
     return () => { cancelled = true; };
-  }, [effectiveModelId, activeStudy?.path]);
+  }, [effectiveModelId, activeStudy?.path, family]);
+
+  const saveGscaScores = async () => {
+    if (!activeStudy?.path || !effectiveStudyId || savingGscaScores) return;
+    setSavingGscaScores(true);
+    try {
+      const result = await api.saveGscaScoreDataset(activeStudy.path, effectiveModelId || undefined);
+      if (result.error || !result.dataset_id || !result.columns || !result.rows) throw new Error(result.error || 'Could not save component scores.');
+      const dataset = processData(result.dataset_name || 'GSCA scores', result.columns, result.rows);
+      dataset.id = result.dataset_id;
+      addStudyDataset(effectiveStudyId, dataset);
+      openTab({ type: 'dataset', title: dataset.filename, datasetId: dataset.id, studyId: effectiveStudyId, workspaceId: activeWorkspaceId });
+    } catch (error) {
+      setSaveToast(error instanceof Error ? error.message : 'Could not save component scores.');
+    } finally {
+      setSavingGscaScores(false);
+    }
+  };
 
   const loadAnalysis = async (id: string) => {
     if (!activeStudy?.path) return;
@@ -366,18 +418,24 @@ const ModelEditor = () => {
     setAnalysisLoading(previous => ({ ...previous, [id]: false }));
     if (response?.results != null) {
       setAnalysisResultsMap(previous => ({ ...previous, [id]: response.results }));
-      setAnalysisStale(previous => ({ ...previous, [id]: false }));
+      setAnalysisStale(previous => ({ ...previous, [id]: Boolean(response.stale) }));
     } else {
       setAnalysisErrors(previous => ({ ...previous, [id]: response?.error || 'Could not load this analysis.' }));
     }
   };
+  useEffect(() => {
+    if (isStandaloneFamily) {
+      const base = isCbsem ? 'cbsem' : isRegression && activeCalculation === 'logistic_regression' ? 'logistic_regression' : familyAnalyses[family]?.[0];
+      const fallback = isRegression ? 'logistic_regression' : undefined;
+      const id = base && analysisResultsMap[base] ? base : fallback;
+      setCanvasResults(id && !analysisStale[id] ? analysisResultsMap[id] || null : null);
+    }
+  }, [family, effectiveModelId, analysisResultsMap, analysisStale, activeCalculation]);
+
   const [variableFilter, setVariableFilter] = useState('');
   const [isVarSearchOpen, setIsVarSearchOpen] = useState(false);
   const [isCalcMenuOpen, setIsCalcMenuOpen] = useState(false);
-  const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
-  const exportDropdownRef = useRef<HTMLDivElement>(null);
-  const [isExportAllMenuOpen, setIsExportAllMenuOpen] = useState(false);
-  const exportAllRef = useRef<HTMLDivElement>(null);
+  const exportTableArea = useRef<HTMLDivElement>(null);
   const [areCategoriesCollapsed, setAreCategoriesCollapsed] = useState(false);
   const [collapsedCategories, setCollapsedCategories] = useState<Set<string>>(new Set());
   const [selectedVarNames, setSelectedVarNames] = useState<Set<string>>(new Set());
@@ -424,9 +482,6 @@ const ModelEditor = () => {
       if (calcDropdownRef.current && !calcDropdownRef.current.contains(e.target as Node)) {
         setIsCalcMenuOpen(false);
       }
-      if (exportDropdownRef.current && !exportDropdownRef.current.contains(e.target as Node)) {
-        setIsExportMenuOpen(false);
-      }
       if (
         datasetDropdownRef.current &&
         !datasetDropdownRef.current.contains(e.target as Node) &&
@@ -435,20 +490,14 @@ const ModelEditor = () => {
       ) {
         setIsDatasetMenuOpen(false);
       }
-      if (exportDropdownRef.current && !exportDropdownRef.current.contains(e.target as Node)) {
-        setIsExportMenuOpen(false);
-      }
-      if (exportAllRef.current && !exportAllRef.current.contains(e.target as Node)) {
-        setIsExportAllMenuOpen(false);
-      }
     };
-    if (isCalcMenuOpen || isDatasetMenuOpen || isExportMenuOpen || isExportAllMenuOpen) {
+    if (isCalcMenuOpen || isDatasetMenuOpen) {
       document.addEventListener('mousedown', handleClickOutside);
     }
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
     };
-  }, [isCalcMenuOpen, isDatasetMenuOpen, isExportMenuOpen, isExportAllMenuOpen]);
+  }, [isCalcMenuOpen, isDatasetMenuOpen]);
 
   useEffect(() => {
     // Default to collapsed sidebar in canvas/results page to maximize space if not locked
@@ -457,128 +506,34 @@ const ModelEditor = () => {
     }
   }, []);
 
-  const [selectedNodeType, setSelectedNodeType] = useState<'latent' | 'indicator' | 'text'>('latent');
-
-  const fixedFills = selectedNodeType === 'indicator'
-    ? ['transparent', '#fef08a', '#ffffff']
-    : ['transparent', '#334155', '#ffffff'];
-
-  const fixedBorders = selectedNodeType === 'indicator'
-    ? ['transparent', '#ca8a04', '#1e293b']
-    : ['transparent', '#1e293b', '#ffffff'];
-
-  const fixedTexts = selectedNodeType === 'indicator'
-    ? ['#422006', '#0f172a', '#ffffff']
-    : (selectedNodeType === 'latent' ? ['#ffffff', '#0f172a', '#334155'] : ['#0f172a', '#334155', '#ffffff']);
-
-  const [recentFills, setRecentFills] = useState<string[]>([]);
-  const [recentBorders, setRecentBorders] = useState<string[]>([]);
-  const [recentTextColors, setRecentTextColors] = useState<string[]>([]);
-  
-  const [activeFill, setActiveFill] = useState<string>('#334155');
-  const [activeBorder, setActiveBorder] = useState<string>('#1e293b');
-  const [activeText, setActiveText] = useState<string>('#ffffff');
-
-  const [activeBorderWeight, setActiveBorderWeight] = useState<number>(1.5);
-  const [textboxAlign, setTextboxAlign] = useState<'left' | 'center' | 'right' | 'justify'>('center');
-  const [textboxValign, setTextboxValign] = useState<'top' | 'middle' | 'bottom'>('middle');
-  const [edgeLineStyle, setEdgeLineStyle] = useState<'solid' | 'dashed' | 'dotted' | 'curved'>('solid');
-  const [edgeArrowhead, setEdgeArrowhead] = useState<'solid' | 'open' | 'diamond' | 'circle' | 'none'>('solid');
-  const [activeNodeShape, setActiveNodeShape] = useState<string>('circle');
-  const [edgeStrokeWidth, setEdgeStrokeWidth] = useState<number>(1.5);
+  const [connectionStyle, setConnectionStyle] = useState<ConnectionStyle | null>(null);
+  const [nodeStyle, setNodeStyle] = useState<NodeStyle | null>(null);
   const [openDropdown, setOpenDropdown] = useState<string | null>(null);
-
-  const fixedArrowColors = ['#0f172a', '#334155', '#ffffff', 'var(--color-accent, #6B4EE6)'];
-  const [recentArrowColors, setRecentArrowColors] = useState<string[]>([]);
-  const [activeArrowColor, setActiveArrowColor] = useState<string>('#0f172a');
-
-  const isDefaultColor = (color: string) => {
-    if (!color) return true;
-    const defaults = [
-      'transparent',
-      '#334155', '#1e293b', '#ffffff', '#0f172a', '#64748b',
-      '#fef08a', '#ca8a04', '#422006', '#451a03', '#b45309',
-      'var(--color-accent, #6b4ee6)', 'var(--color-accent, #6B4EE6)', '#6b4ee6', '#6B4EE6'
-    ];
-    return defaults.some(d => d.toLowerCase() === color.toLowerCase());
-  };
-
-  const handleArrowColorSelect = (color: string) => {
-    setActiveArrowColor(color);
-    if (!isDefaultColor(color)) {
-      setRecentArrowColors(prev => [...prev.filter(c => c.toLowerCase() !== color.toLowerCase()), color].slice(-3));
-    }
-    document.dispatchEvent(new CustomEvent('edge-color-change', { detail: { color } }));
-  };
-
-  const handleFillColorSelect = (color: string) => {
-    setActiveFill(color);
-    if (!isDefaultColor(color)) {
-      setRecentFills(prev => [...prev.filter(c => c.toLowerCase() !== color.toLowerCase()), color].slice(-3));
-    }
-    document.dispatchEvent(new CustomEvent('color-picker-input', { detail: { id: 'picker-fill', color } }));
-    document.dispatchEvent(new CustomEvent('color-picker-closed', { detail: { id: 'picker-fill', color } }));
-  };
-
-  const handleBorderColorSelect = (color: string) => {
-    setActiveBorder(color);
-    if (!isDefaultColor(color)) {
-      setRecentBorders(prev => [...prev.filter(c => c.toLowerCase() !== color.toLowerCase()), color].slice(-3));
-    }
-    document.dispatchEvent(new CustomEvent('color-picker-input', { detail: { id: 'picker-border', color } }));
-    document.dispatchEvent(new CustomEvent('color-picker-closed', { detail: { id: 'picker-border', color } }));
-  };
-
-  const handleTextColorSelect = (color: string) => {
-    setActiveText(color);
-    if (!isDefaultColor(color)) {
-      setRecentTextColors(prev => [...prev.filter(c => c.toLowerCase() !== color.toLowerCase()), color].slice(-3));
-    }
-    document.dispatchEvent(new CustomEvent('color-picker-input', { detail: { id: 'picker-text', color } }));
-    document.dispatchEvent(new CustomEvent('color-picker-closed', { detail: { id: 'picker-text', color } }));
-  };
 
   useEffect(() => {
     const handleClose = (e: MouseEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (!target?.closest('.tb-dropdown-container')) {
-        setOpenDropdown(null);
-      }
+      if (!(e.target as Element | null)?.closest('.appearance-toolbar')) setOpenDropdown(null);
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenDropdown(null);
+    };
+    let selection: string | undefined;
+    const handleSelectionChange = () => {
+      const node = (window as any).getSelectedNodeInfo?.() ?? null;
+      const edge = node ? null : (window as any).getSelectedEdgeInfo?.() ?? null;
+      const nextSelection = (node || edge)?.id;
+      if (nextSelection !== selection) setOpenDropdown(null);
+      selection = nextSelection;
+      setConnectionStyle(edge);
+      setNodeStyle(node);
     };
     window.addEventListener('click', handleClose);
-    return () => window.removeEventListener('click', handleClose);
-  }, []);
-
-  useEffect(() => {
-    const handleSelectionChange = () => {
-      if (typeof window !== 'undefined' && (window as any).getSelectedEdgeInfo) {
-        const info = (window as any).getSelectedEdgeInfo();
-        if (info) {
-          if (info.lineStyle) setEdgeLineStyle(info.lineStyle);
-          if (info.arrowhead) setEdgeArrowhead(info.arrowhead);
-          if (info.color) setActiveArrowColor(info.color);
-          if (info.strokeWidth !== undefined) setEdgeStrokeWidth(info.strokeWidth);
-        }
-      }
-      if (typeof window !== 'undefined' && (window as any).getSelectedNodeInfo) {
-        const nInfo = (window as any).getSelectedNodeInfo();
-        if (nInfo) {
-          setSelectedNodeType(nInfo.isText ? 'text' : (nInfo.isLatent ? 'latent' : 'indicator'));
-          if (nInfo.strokeWidth !== undefined) setActiveBorderWeight(nInfo.strokeWidth);
-          if (nInfo.shape) setActiveNodeShape(nInfo.shape);
-          if (nInfo.textAlign) setTextboxAlign(nInfo.textAlign);
-          if (nInfo.verticalAlign) setTextboxValign(nInfo.verticalAlign);
-          if (nInfo.fill) setActiveFill(nInfo.fill);
-          if (nInfo.stroke) setActiveBorder(nInfo.stroke);
-          if (nInfo.color) setActiveText(nInfo.color);
-        }
-      }
-    };
-    window.addEventListener('selectionChange', handleSelectionChange);
-    document.addEventListener('selectionChange', handleSelectionChange);
+    window.addEventListener('keydown', handleEscape);
+    window.addEventListener('canvas-appearance-selection', handleSelectionChange);
     return () => {
-      window.removeEventListener('selectionChange', handleSelectionChange);
-      document.removeEventListener('selectionChange', handleSelectionChange);
+      window.removeEventListener('click', handleClose);
+      window.removeEventListener('keydown', handleEscape);
+      window.removeEventListener('canvas-appearance-selection', handleSelectionChange);
     };
   }, []);
 
@@ -650,8 +605,8 @@ const ModelEditor = () => {
   const [snapshotTargetStudyId, setSnapshotTargetStudyId] = useState<string>('');
   const [isSavingSnapshot, setIsSavingSnapshot] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
-  const [isReportExportModalOpen, setIsReportExportModalOpen] = useState(false);
-  const [reportCurrentTableOnly, setReportCurrentTableOnly] = useState(false);
+  const [reportExportConfig, setReportExportConfig] = useState<ReportConfig | null>(null);
+  const exportingResults = useRef(false);
   const [copiedPageTable, setCopiedPageTable] = useState(false);
 
   useEffect(() => {
@@ -1020,6 +975,7 @@ const ModelEditor = () => {
   };
 
   const performSilentRecalculate = async () => {
+    if (isStandaloneFamily) return;
     if (!hasCalculatedOnceRef.current || isAutoCalculatingRef.current || !activeStudy?.path) return;
     if (plsResultsRef.current?.is_mga || plsResultsRef.current?.is_bootstrap || plsResultsRef.current?.bootstrap) return;
     if (hasInvalidLatentVariables()) {
@@ -1260,9 +1216,16 @@ const ModelEditor = () => {
 
   useEffect(() => {
     let cancelled = false;
+    if (isStandaloneFamily) {
+      setPlsResults(null);
+      plsResultsRef.current = null;
+      setHasCalculatedOnce(false);
+      hasCalculatedOnceRef.current = false;
+      return;
+    }
     const requestId = ++resultSelectionRequestRef.current;
     if (activeStudy?.path) {
-      loadCalculation(activeStudy.path, effectiveModelId || undefined, ['cta', 'ipma', 'predict', 'pca'].includes(currentTab?.resultCalculation || '') ? 'pls' : (currentTab?.resultCalculation || 'pls')).then((res) => {
+      loadCalculation(activeStudy.path, effectiveModelId || undefined, ['cta', 'ipma', 'predict', 'pca', 'cbsem', 'cbsem_bootstrap', 'cbsem_mga', 'cbsem_invariance', 'cbsem_mga_comparison', 'cbsem_comparison', 'cbsem_pca', 'ordinal_pls', 'ordinal_bootstrap', 'experimental_fimix', 'experimental_pos'].includes(currentTab?.resultCalculation || '') ? 'pls' : (currentTab?.resultCalculation || 'pls')).then((res) => {
         if (cancelled || requestId !== resultSelectionRequestRef.current) return;
         if (res && res.results) {
           const finalResults = res.results;
@@ -1324,7 +1287,7 @@ const ModelEditor = () => {
       setIsModelOutdated(false);
     }
     return () => { cancelled = true; };
-  }, [activeStudy?.path, effectiveModelId]);
+  }, [activeStudy?.path, effectiveModelId, family]);
 
   const handleConfirmClearCanvas = () => {
     setHudConfirm(null);
@@ -1339,15 +1302,19 @@ const ModelEditor = () => {
     setTimeout(() => setSaveToast(null), 2500);
   };
 
+  const snapshotWorkspaceId = activeStudy?.workspaceId ?? activeWorkspace?.id;
+  const snapshotStudies = studies.filter(study => study.workspaceId === snapshotWorkspaceId && study.path);
+  const snapshotTargetStudy = snapshotStudies.find(study => study.id === snapshotTargetStudyId);
+
   const handleOpenSnapshotModal = () => {
     const defaultName = `${activeModel?.name || 'Model'} - Snapshot ${new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`;
     setSnapshotName(defaultName);
-    setSnapshotTargetStudyId(activeStudyId || studies[0]?.id || '');
+    setSnapshotTargetStudyId(snapshotStudies.find(study => study.id === effectiveStudyId)?.id ?? snapshotStudies[0]?.id ?? '');
     setIsSnapshotModalOpen(true);
   };
 
   const handleSaveSnapshot = async () => {
-    const targetStudy = studies.find(s => s.id === snapshotTargetStudyId) || activeStudy;
+    const targetStudy = snapshotTargetStudy;
     const analysisId = activeResultTab.startsWith('analysis_') ? activeCalculation : null;
     if (!targetStudy?.path || (!plsResults && !analysisId)) return;
     try {
@@ -1531,131 +1498,6 @@ const ModelEditor = () => {
         : `Created ${createdModels.length} redundancy analysis models`
     );
     setTimeout(() => setSaveToast(null), 3000);
-  };
-
-  const handleExportExcel = async () => {
-    if (!plsResults && !activeResultTab.startsWith('analysis_')) return;
-    const tables = Array.from(document.querySelectorAll('.results-main .scientific-table, .results-main table'));
-    if (!tables.length) {
-      alert('No active table to export.');
-      return;
-    }
-    try {
-      const { default: ExcelJS } = await import('exceljs');
-      const workbook = new ExcelJS.Workbook();
-      tables.forEach((table, tIdx) => {
-        const prevHeader = table.previousElementSibling?.matches('h1, h2, h3, h4') ? table.previousElementSibling.textContent?.trim() : '';
-        const sheetTitle = (prevHeader || `${reportTabDetails.title} ${tIdx + 1}`).replace(/[\/\\?*:[\]]/g, '').substring(0, 31);
-        const sheet = workbook.addWorksheet(sheetTitle);
-        table.querySelectorAll('tr').forEach(row => {
-          sheet.addRow(Array.from(row.querySelectorAll('th, td'), cell => cell.textContent?.trim() || ''));
-        });
-      });
-      const bytes = await workbook.xlsx.writeBuffer();
-      const url = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `${activeModel?.name || 'Model'}_${activeResultTab}.xlsx`;
-      link.click();
-      URL.revokeObjectURL(url);
-      setSaveToast('Excel report downloaded');
-      setTimeout(() => setSaveToast(null), 2500);
-    } catch (error) {
-      console.error('Excel export failed:', error);
-      alert('Could not export the table to Excel.');
-    }
-  };
-
-  const handleExportHtml = () => {
-    if (!plsResults && !activeResultTab.startsWith('analysis_')) return;
-    const tables = Array.from(document.querySelectorAll('.results-main .scientific-table, .results-main table'));
-    if (!tables.length) return;
-    const tablesHtml = tables.map(t => {
-      const prevHeader = t.previousElementSibling?.matches('h1, h2, h3, h4') ? `<h3 style="font-size: 14px; margin-top: 24px; margin-bottom: 8px;">${t.previousElementSibling.textContent?.trim()}</h3>` : '';
-      return `${prevHeader}<div style="margin-bottom: 24px;">${t.outerHTML}</div>`;
-    }).join('');
-    const html = `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>${activeModel?.name || 'Model'} Results - ${reportTabDetails.title}</title>
-  <style>
-    body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 32px; color: #1e293b; }
-    h1 { margin-bottom: 4px; font-size: 20px; font-weight: 600; }
-    p { margin-top: 0; color: #64748b; font-size: 14px; margin-bottom: 24px; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 20px; }
-    th, td { border: 1px solid #e2e8f0; padding: 8px 12px; text-align: left; }
-    td:not(:first-child) { font-family: 'JetBrains Mono', ui-monospace, monospace; font-variant-numeric: tabular-nums; }
-    th { background: #f8fafc; font-weight: 600; }
-    tr:nth-child(even) { background: #f8fafc; }
-  </style>
-</head>
-<body>
-  <h1>${reportTabDetails.title}</h1>
-  <p>Model: ${activeModel?.name || 'Model'} | Study: ${activeStudy?.name || 'Study'} | Generated: ${new Date().toLocaleString()}</p>
-  ${tablesHtml}
-</body>
-</html>`;
-    const blob = new Blob([html], { type: 'text/html' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${activeModel?.name || 'Model'}_${activeResultTab}.html`;
-    a.click();
-    URL.revokeObjectURL(url);
-    setSaveToast('HTML report downloaded');
-    setTimeout(() => setSaveToast(null), 2500);
-  };
-
-  const handleCreateReport = () => {
-    if (!plsResults) {
-      window.print();
-      return;
-    }
-    const tables = Array.from(document.querySelectorAll('.results-main .scientific-table, .results-main table'));
-    let tablesHtml = '';
-    if (tables.length > 0) {
-      tables.forEach((t) => {
-        tablesHtml += `<div style="margin-bottom: 28px;">${t.outerHTML}</div>`;
-      });
-    } else {
-      tablesHtml = '<p>No active results table found.</p>';
-    }
-
-    const printWin = window.open('', '_blank');
-    if (printWin) {
-      printWin.document.write(`<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>${activeModel?.name || 'Model'} - ${reportTabDetails.title}</title>
-  <style>
-    @page { size: auto; margin: 15mm; }
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; padding: 20px; line-height: 1.5; }
-    h1 { font-size: 20px; margin-bottom: 4px; font-weight: 700; color: #0f172a; }
-    .meta { font-size: 12px; color: #64748b; margin-bottom: 24px; border-bottom: 1px solid #e2e8f0; padding-bottom: 12px; }
-    table { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 16px; page-break-inside: auto; }
-    tr { page-break-inside: avoid; page-break-after: auto; }
-    th, td { border: 1px solid #cbd5e1; padding: 6px 10px; text-align: left; }
-    th { background: #f8fafc; font-weight: 600; color: #334155; }
-    td { font-variant-numeric: tabular-nums; }
-  </style>
-</head>
-<body>
-  <h1>${reportTabDetails.title}</h1>
-  <div class="meta">Model: <strong>${activeModel?.name || 'Model'}</strong> &nbsp;|&nbsp; Study: <strong>${activeStudy?.name || 'Study'}</strong> &nbsp;|&nbsp; Generated: ${new Date().toLocaleString()}</div>
-  ${tablesHtml}
-  <script>
-    window.onload = function() {
-      setTimeout(function() { window.print(); }, 200);
-    };
-  </script>
-</body>
-</html>`);
-      printWin.document.close();
-    } else {
-      window.print();
-    }
   };
 
   const decimalDigits = normalizeDecimalDigits(settings.decimalDigits);
@@ -1925,16 +1767,12 @@ const ModelEditor = () => {
   const reportTabDetails = useMemo(() => {
     if (activeResultTab.startsWith('analysis_')) {
       const title = activeResultTab === 'analysis_run_details' ? 'Run details' : standaloneAnalysisSections(activeCalculation, analysisResultsMap[activeCalculation])[standaloneAnalysisSectionIndex(activeResultTab)] || standaloneAnalysisTitles[activeCalculation] || 'Analysis';
-      return { title, badge: '', subtitle: 'Results from the saved calculation.' };
+      return { title, badge: '' };
     }
     if (activeResultTab.startsWith('moderation::')) {
-      return { title: moderationSections(plsResults?.moderation, plsResults).find(item => item.id === activeResultTab)?.label || 'Moderation effects', badge: 'Moderation', subtitle: 'Conditional effects at selected moderator levels.' };
+      return { title: moderationSections(plsResults?.moderation, plsResults).find(item => item.id === activeResultTab)?.label || 'Moderation effects', badge: 'Moderation' };
     }
     if (plsResults?.is_mga) {
-      const rep = plsResults.mga_report;
-      const gA = rep?.groupAName || 'Group A';
-      const gB = rep?.groupBName || 'Group B';
-      const sub = `${gA} (n=${rep?.nA ?? '?'}) vs ${gB} (n=${rep?.nB ?? '?'})`;
       const [baseTab, subKey] = activeResultTab.includes('__')
         ? activeResultTab.split('__')
         : [activeResultTab, plsResults.mga_type === 'permutation' ? 'permutation_test' : 'bootstrap_mga'];
@@ -1948,21 +1786,21 @@ const ModelEditor = () => {
       const badge = subLabel;
       switch (baseTab) {
         case 'path_coefficients':
-          return { title: 'Path coefficients', badge, subtitle: `Multigroup comparison: ${sub}` };
+          return { title: 'Path coefficients', badge };
         case 'total_effects':
-          return { title: 'Total effects', badge, subtitle: `Multigroup comparison: ${sub}` };
+          return { title: 'Total effects', badge };
         case 'total_indirect_effects':
-          return { title: 'Total indirect effects', badge, subtitle: `Multigroup comparison: ${sub}` };
+          return { title: 'Total indirect effects', badge };
         case 'specific_indirect_effects':
-          return { title: 'Specific indirect effects', badge, subtitle: `Multigroup comparison: ${sub}` };
+          return { title: 'Specific indirect effects', badge };
         case 'outer_loadings':
-          return { title: 'Outer loadings', badge, subtitle: `Multigroup comparison: ${sub}` };
+          return { title: 'Outer loadings', badge };
         case 'outer_weights':
-          return { title: 'Outer weights', badge, subtitle: `Multigroup comparison: ${sub}` };
+          return { title: 'Outer weights', badge };
         case 'micom':
-          return { title: 'MICOM (Invariance)', badge: 'Permutation', subtitle: 'Step 1: Configural, Step 2: Compositional, Step 3: Mean & Variance Invariance' };
+          return { title: 'MICOM (Invariance)', badge: 'Permutation' };
         case 'run_details':
-          return { title: 'Run details', badge: 'MGA', subtitle: 'Algorithm configuration, data group specifications, and sample counts.' };
+          return { title: 'Run details', badge: 'MGA' };
       }
     }
     const tab = activeResultTab.split('__')[0];
@@ -1971,62 +1809,53 @@ const ModelEditor = () => {
         return {
           title: 'Path coefficients',
           badge: 'β (beta)',
-          subtitle: 'Standardized beta coefficients between endogenous and exogenous latent constructs.',
         };
       case 'specific_indirect_effects':
-        return { title: 'Specific indirect effects', badge: 'Indirect', subtitle: 'Estimates for each distinct mediation path.' };
+        return { title: 'Specific indirect effects', badge: 'Indirect' };
       case 'moderation':
-        return { title: 'Moderation effects', badge: '', subtitle: 'Conditional effects at selected moderator levels.' };
+        return { title: 'Moderation effects', badge: '' };
       case 'run_details':
-        return { title: 'Run details', badge: 'Run information', subtitle: 'Convergence and iteration information reported by the engine.' };
+        return { title: 'Run details', badge: 'Run information' };
       case 'total_indirect_effects':
         return {
           title: 'Total indirect effects',
           badge: 'Indirect',
-          subtitle: 'Specific and cumulative indirect mediation pathways across constructs.',
         };
       case 'total_effects':
         return {
           title: 'Total effects',
           badge: 'Direct + Indirect',
-          subtitle: 'Cumulative relationships and mediation decomposition across the structural model.',
         };
       case 'outer_loadings':
         return {
           title: 'Outer loadings',
           badge: 'λ (lambda)',
-          subtitle: 'Bivariate correlations between each indicator and its associated latent construct score.',
         };
       case 'outer_weights':
         return {
           title: 'Outer weights',
           badge: 'w',
-          subtitle: 'Relative contribution weights of indicators to their latent construct scores.',
         };
       case 'r_squared':
         return {
           title: 'R-square (R²)',
           badge: 'R² & Adj R²',
-          subtitle: 'Coefficient of determination measuring variance explained for endogenous constructs.',
         };
       case 'f_squared':
         return {
           title: 'f-square (f²)',
           badge: 'f²',
-          subtitle: 'Cohen\'s f² effect size of omitted predictor on endogenous construct R².',
         };
       case 'reliability':
       case 'construct_reliability':
         return {
           title: 'Construct reliability & validity',
           badge: 'α, CR, ρA, AVE',
-          subtitle: 'Internal consistency reliability (Cronbach\'s α, CR, rho_A) and convergent validity (AVE).',
         };
       case 'discriminant':
         return {
           title: 'Discriminant validity',
           badge: 'HTMT & Fornell-Larcker',
-          subtitle: 'Assessment of construct distinction via Heterotrait-Monotrait ratio and Fornell-Larcker criterion.',
         };
       case 'collinearity':
       case 'collinearity_inner':
@@ -2034,49 +1863,42 @@ const ModelEditor = () => {
         return {
           title: activeResultTab === 'collinearity_outer' ? 'Outer model collinearity' : 'Inner model collinearity',
           badge: 'VIF',
-          subtitle: 'Variance Inflation Factors evaluating multicollinearity among predictors and indicators.',
         };
       case 'construct_scores':
         return {
           title: 'Construct scores',
           badge: 'Y (standardized)',
-          subtitle: 'Estimated case-level construct scores standardized to zero mean and unit variance.',
         };
       case 'model_fit':
         return {
           title: 'Model fit (SRMR)',
           badge: 'SRMR',
-          subtitle: 'Model fit statistics and reference values.',
         };
       case 'bootstrap_significance':
       case 'bootstrap_paths':
         return {
           title: 'Structural paths',
           badge: 'Bootstrap inference',
-          subtitle: 'Bootstrap estimates and inference for structural paths.',
         };
       case 'bootstrap_loadings':
-        return { title: 'Outer loadings', badge: 'Bootstrap inference', subtitle: 'Bootstrap estimates and inference for indicator loadings.' };
+        return { title: 'Outer loadings', badge: 'Bootstrap inference' };
       case 'discriminant_htmt':
-        return { title: 'HTMT', badge: 'Discriminant validity', subtitle: 'Heterotrait–monotrait ratios between constructs.' };
+        return { title: 'HTMT', badge: 'Discriminant validity' };
       case 'discriminant_fornell':
-        return { title: 'Fornell-Larcker', badge: 'Discriminant validity', subtitle: 'Construct correlations and square roots of AVE.' };
+        return { title: 'Fornell-Larcker', badge: 'Discriminant validity' };
       case 'convergent_validity_redundancy':
         return {
           title: 'Convergent validity (redundancy)',
           badge: 'Redundancy',
-          subtitle: 'Formative construct convergent validity assessment against global single-item measures.',
         };
       default:
         return {
           title: 'PLS-SEM Results',
           badge: 'PLS',
-          subtitle: 'Algorithm output, criteria checks, and parameters.',
         };
     }
   }, [activeResultTab, plsResults, activeCalculation, analysisResultsMap]);
 
-  const currentTabId = !plsResults?.is_mga && activeResultTab.includes('__') ? activeResultTab.split('__')[0] : activeResultTab;
 
   useEffect(() => {
     if (plsResults && !activeResultTab.startsWith('analysis_')) {
@@ -2090,7 +1912,7 @@ const ModelEditor = () => {
   }, [plsResults]);
 
   const handleCopyCurrentTable = async () => {
-    const tableContainer = document.querySelector('.table-container') as HTMLElement | null;
+    const tableContainer = exportTableArea.current;
     const res = await copyAllTablesFromContainer(tableContainer, reportTabDetails.title);
     if (res.success) {
       setCopiedPageTable(true);
@@ -2104,378 +1926,6 @@ const ModelEditor = () => {
     } else {
       setValidationSuccessToast('No table found on this page to copy.');
       setTimeout(() => setValidationSuccessToast(null), 2500);
-    }
-  };
-
-  const handleExportCurrentTable = () => {
-    const tables = Array.from(document.querySelectorAll('.results-main .scientific-table, .results-main table'));
-    if (!tables.length) return;
-    let csv = '';
-    tables.forEach((tableEl, idx) => {
-      const prevHeader = tableEl.previousElementSibling?.matches('h1, h2, h3, h4') ? tableEl.previousElementSibling.textContent?.trim() : '';
-      if (prevHeader) {
-        if (csv) csv += '\n\n';
-        csv += `=== ${prevHeader.toUpperCase()} ===\n`;
-      } else if (idx > 0) {
-        csv += '\n\n';
-      }
-      const rows = tableEl.querySelectorAll('tr');
-      rows.forEach(r => {
-        const cells = r.querySelectorAll('th, td');
-        const line = Array.from(cells).map(c => {
-          let txt = c.textContent?.trim().replace(/\s+/g, ' ') || '';
-          if (txt.includes(',') || txt.includes('"')) {
-            txt = `"${txt.replace(/"/g, '""')}"`;
-          }
-          return txt;
-        }).join(',');
-        csv += line + '\n';
-      });
-    });
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${activeResultTab}_results.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const handleExportAllTables = async (format: 'csv' | 'excel' | 'html' | 'pdf') => {
-    if (!plsResults && !activeResultTab.startsWith('analysis_')) {
-      alert('Please calculate the model first.');
-      return;
-    }
-
-    // Use the report compiler as the single source of truth. It understands
-    // every result family, not merely the tables mounted in the active view.
-    const canonicalSections = compileReportData({
-      modelName: activeModel?.name || 'Model',
-      studyName: activeStudy?.name || 'Study',
-      datasetName: activeDataset?.filename || 'Dataset',
-      plsResults,
-      modelSpec: exportModelSpec(),
-      analysisResultsMap,
-      getConstructName,
-      getIndicatorName,
-      formatNumber: fmt,
-      formatPValue: fmtP,
-      providedSections: activeResultTab.startsWith('analysis_') ? collectVisibleReportTables(document.getElementById('analysis-export-tables'), reportTabDetails.title) : undefined,
-    }).sections;
-
-    if ((format === 'csv' || format === 'excel') && canonicalSections.length === 0) {
-      alert('No result tables are available to export.');
-      return;
-    }
-
-    if (format === 'html' && activeResultTab.startsWith('analysis_')) {
-      if (canonicalSections.length === 0) { alert('No visible result tables are available to export.'); return; }
-      handleExportHtml();
-      return;
-    }
-
-    // CSV and Excel use the canonical report compiler rather than active-page DOM tables.
-    if (format === 'csv') {
-      const csv = canonicalSections.map(section => {
-        const escape = (value: unknown) => {
-          const text = String(value ?? '');
-          return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-        };
-        return [`=== ${section.title.toUpperCase()} ===`, section.headers.map(escape).join(','), ...section.rows.map(row => row.map(escape).join(','))].join('\n');
-      }).join('\n\n');
-      const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `${activeModel?.name || 'Model'}_All_Results.csv`;
-      link.click();
-      URL.revokeObjectURL(url);
-      setSaveToast('All result tables exported as CSV');
-      setTimeout(() => setSaveToast(null), 2500);
-      return;
-    }
-
-    if (format === 'excel') {
-      try {
-        const { default: ExcelJS } = await import('exceljs');
-        const workbook = new ExcelJS.Workbook();
-        const usedSheetNames = new Set<string>();
-        canonicalSections.forEach((section, index) => {
-          const base = section.title.replace(/[\\/?*:[\]]/g, '').trim().slice(0, 31) || `Results ${index + 1}`;
-          let sheetName = base;
-          let suffix = 2;
-          while (usedSheetNames.has(sheetName)) {
-            sheetName = `${base.slice(0, Math.max(1, 31 - String(suffix).length - 1))} ${suffix++}`;
-          }
-          usedSheetNames.add(sheetName);
-          const sheet = workbook.addWorksheet(sheetName);
-          const header = sheet.addRow(section.headers);
-          header.font = { bold: true };
-          section.rows.forEach(row => sheet.addRow(row));
-          sheet.views = [{ state: 'frozen', ySplit: 1 }];
-          sheet.columns.forEach(column => { column.width = 18; });
-        });
-        const bytes = await workbook.xlsx.writeBuffer();
-        const url = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = `${activeModel?.name || 'Model'}_All_Results.xlsx`;
-        link.click();
-        URL.revokeObjectURL(url);
-        setSaveToast(`${canonicalSections.length} result sections exported as Excel worksheets`);
-        setTimeout(() => setSaveToast(null), 3000);
-      } catch (error) {
-        console.error('All-results Excel export failed:', error);
-        alert('Could not export all result tables to Excel.');
-      }
-      return;
-    }
-
-    const sections: Array<{ title: string; headers: string[]; rows: (string | number)[][] }> = [];
-
-    // 1. Path Coefficients
-    if (plsResults.structural?.coefficients) {
-      const paths = Object.entries(plsResults.structural.coefficients);
-      const rows: (string | number)[][] = [];
-      paths.forEach(([from, targets]: [string, any]) => {
-        Object.entries(targets).forEach(([to, coef]: [string, any]) => {
-          rows.push([from, to, formatNumber(coef, decimalDigits, decimalSystem)]);
-        });
-      });
-      if (rows.length > 0) sections.push({ title: 'Path Coefficients', headers: ['Predictor', 'Target', 'Coefficient (β)'], rows });
-    }
-
-    // 2. Total Effects
-    if (plsResults.total_effects) {
-      const rows: (string | number)[][] = [];
-      Object.entries(plsResults.total_effects).forEach(([from, targets]: [string, any]) => {
-        Object.entries(targets).forEach(([to, coef]: [string, any]) => {
-          rows.push([from, to, formatNumber(coef, decimalDigits, decimalSystem)]);
-        });
-      });
-      if (rows.length > 0) sections.push({ title: 'Total Effects', headers: ['Predictor', 'Target', 'Total Effect'], rows });
-    }
-
-    // 3. Total Indirect Effects
-    if (plsResults.indirect_effects) {
-      const rows: (string | number)[][] = [];
-      Object.entries(plsResults.indirect_effects).forEach(([from, targets]: [string, any]) => {
-        Object.entries(targets).forEach(([to, coef]: [string, any]) => {
-          rows.push([from, to, formatNumber(coef, decimalDigits, decimalSystem)]);
-        });
-      });
-      if (rows.length > 0) sections.push({ title: 'Total Indirect Effects', headers: ['Predictor', 'Target', 'Indirect Effect'], rows });
-    }
-
-    // 4. Specific Indirect Effects
-    const specificIndirects = plsResults.effects_decomposition?.specific_indirect || plsResults.structural?.specific_indirect || [];
-    if (specificIndirects.length > 0) {
-      const rows = specificIndirects.map((si: any) => [
-        si.path || `${si.from} → ${si.to}`,
-        formatNumber(si.estimate || si.coefficient, decimalDigits, decimalSystem)
-      ]);
-      sections.push({ title: 'Specific Indirect Effects', headers: ['Path', 'Estimate'], rows });
-    }
-
-    // 5. Outer Loadings
-    if (plsResults.outer_loadings || plsResults.loadings) {
-      const loadings = plsResults.outer_loadings || plsResults.loadings;
-      const rows: (string | number)[][] = [];
-      Object.entries(loadings).forEach(([construct, indicators]: [string, any]) => {
-        Object.entries(indicators).forEach(([ind, val]: [string, any]) => {
-          rows.push([getConstructName(construct), getIndicatorName(ind), formatNumber(val, decimalDigits, decimalSystem)]);
-        });
-      });
-      if (rows.length > 0) sections.push({ title: 'Outer Loadings', headers: ['Construct', 'Indicator', 'Loading (λ)'], rows });
-    }
-
-    // 6. Outer Weights
-    if (plsResults.outer_weights || plsResults.weights) {
-      const weights = plsResults.outer_weights || plsResults.weights;
-      const rows: (string | number)[][] = [];
-      Object.entries(weights).forEach(([construct, indicators]: [string, any]) => {
-        Object.entries(indicators).forEach(([ind, val]: [string, any]) => {
-          rows.push([getConstructName(construct), getIndicatorName(ind), formatNumber(val, decimalDigits, decimalSystem)]);
-        });
-      });
-      if (rows.length > 0) sections.push({ title: 'Outer Weights', headers: ['Construct', 'Indicator', 'Weight (w)'], rows });
-    }
-
-    // 7. R-Squared & f-Squared
-    if (plsResults.structural?.r_squared || plsResults.r_squared) {
-      const r2s = plsResults.structural?.r_squared || plsResults.r_squared;
-      const r2adj = plsResults.structural?.r_squared_adj || plsResults.r_squared_adj || {};
-      const rows = Object.entries(r2s).map(([c, val]: [string, any]) => [
-        c,
-        formatNumber(val, decimalDigits, decimalSystem),
-        r2adj[c] !== undefined ? formatNumber(r2adj[c], decimalDigits, decimalSystem) : '—'
-      ]);
-      sections.push({ title: 'R-Square (R²)', headers: ['Construct', 'R²', 'R² Adjusted'], rows });
-    }
-
-    // 8. Model Fit (SRMR)
-    if (plsResults.model_fit || plsResults.fit) {
-      const fit = plsResults.model_fit || plsResults.fit;
-      const rows = [
-        ['SRMR', formatNumber(fit.srmr, decimalDigits, decimalSystem), fit.srmr < 0.08 ? 'Good (< 0.08)' : 'Acceptable'],
-        ['d_ULS', fit.d_uls !== undefined ? formatNumber(fit.d_uls, decimalDigits, decimalSystem) : '—', '—'],
-        ['d_G', fit.d_g !== undefined ? formatNumber(fit.d_g, decimalDigits, decimalSystem) : '—', '—'],
-      ];
-      sections.push({ title: 'Model Fit', headers: ['Criterion', 'Value', 'Assessment'], rows });
-    }
-
-    // 9. Construct Reliability and Validity
-    if (plsResults.construct_reliability || plsResults.quality_criteria) {
-      const qual = plsResults.construct_reliability || plsResults.quality_criteria;
-      const rows: (string | number)[][] = [];
-      const constructs = Object.keys(qual.cronbach_alpha || qual.composite_reliability || {});
-      constructs.forEach(c => {
-        rows.push([
-          c,
-          qual.cronbach_alpha?.[c] !== undefined ? formatNumber(qual.cronbach_alpha[c], decimalDigits, decimalSystem) : '—',
-          qual.composite_reliability?.[c] !== undefined ? formatNumber(qual.composite_reliability[c], decimalDigits, decimalSystem) : '—',
-          qual.ave?.[c] !== undefined ? formatNumber(qual.ave[c], decimalDigits, decimalSystem) : '—'
-        ]);
-      });
-      if (rows.length > 0) sections.push({ title: 'Construct Reliability & Validity', headers: ['Construct', "Cronbach's Alpha", 'Composite Reliability (rho_c)', 'AVE'], rows });
-    }
-
-    // 10. Bootstrap Significance (if available)
-    if (plsResults.significance?.paths) {
-      const rows = plsResults.significance.paths.map((p: any) => [
-        `${p.from} → ${p.to}`,
-        formatNumber(p.original, decimalDigits, decimalSystem),
-        formatNumber(p.mean, decimalDigits, decimalSystem),
-        formatNumber(p.se, decimalDigits, decimalSystem),
-        formatNumber(p.t_stat, decimalDigits, decimalSystem),
-        formatPValue(p.p_value, decimalDigits, decimalSystem),
-        `[${formatNumber(p.ci_low, decimalDigits, decimalSystem)}, ${formatNumber(p.ci_high, decimalDigits, decimalSystem)}]`
-      ]);
-      sections.push({ title: 'Bootstrap Path Significance', headers: ['Path', 'Original (β)', 'Sample Mean', 'Std Error', 't-Statistic', 'p-Value', '95% CI'], rows });
-    }
-    if (plsResults.significance?.outer_loadings) {
-      const rows = plsResults.significance.outer_loadings.map((l: any) => [
-        `${getConstructName(l.construct)} → ${getIndicatorName(l.indicator)}`,
-        formatNumber(l.original, decimalDigits, decimalSystem),
-        formatNumber(l.mean, decimalDigits, decimalSystem),
-        formatNumber(l.se, decimalDigits, decimalSystem),
-        formatNumber(l.t_stat, decimalDigits, decimalSystem),
-        formatPValue(l.p_value, decimalDigits, decimalSystem),
-        `[${formatNumber(l.ci_low, decimalDigits, decimalSystem)}, ${formatNumber(l.ci_high, decimalDigits, decimalSystem)}]`
-      ]);
-      sections.push({ title: 'Bootstrap Outer Loadings Significance', headers: ['Relationship', 'Original (λ)', 'Sample Mean', 'Std Error', 't-Statistic', 'p-Value', '95% CI'], rows });
-    }
-
-    if (false) {
-      let csv = '';
-      sections.forEach(s => {
-        csv += `=== ${s.title.toUpperCase()} ===\n`;
-        csv += s.headers.join(',') + '\n';
-        s.rows.forEach(r => {
-          const line = r.map(cell => {
-            let txt = String(cell ?? '').trim();
-            if (txt.includes(',') || txt.includes('"')) txt = `"${txt.replace(/"/g, '""')}"`;
-            return txt;
-          }).join(',');
-          csv += line + '\n';
-        });
-        csv += '\n\n';
-      });
-      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${activeModel?.name || 'Model'}_All_Tables.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
-      setSaveToast('All tables exported as CSV');
-      setTimeout(() => setSaveToast(null), 2500);
-    } else if (false) {
-      try {
-        const { default: ExcelJS } = await import('exceljs');
-        const workbook = new ExcelJS.Workbook();
-        sections.forEach(s => {
-          const sheetName = s.title.replace(/[\/\\?*:[\]]/g, '').substring(0, 31);
-          const sheet = workbook.addWorksheet(sheetName);
-          sheet.addRow(s.headers);
-          s.rows.forEach(r => sheet.addRow(r));
-        });
-        const bytes = await workbook.xlsx.writeBuffer();
-        const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${activeModel?.name || 'Model'}_All_Tables.xlsx`;
-        a.click();
-        URL.revokeObjectURL(url);
-        setSaveToast('All tables exported as Excel');
-        setTimeout(() => setSaveToast(null), 2500);
-      } catch (err) {
-        console.error(err);
-        alert('Could not export all tables to Excel.');
-      }
-    } else if (format === 'html' || format === 'pdf') {
-      let tablesHtml = '';
-      sections.forEach(s => {
-        let rowsHtml = '';
-        s.rows.forEach(r => {
-          rowsHtml += `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`;
-        });
-        tablesHtml += `
-          <h2 style="font-size: 15px; margin-top: 28px; margin-bottom: 8px; color: #1e293b; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px;">${s.title}</h2>
-          <table>
-            <thead><tr>${s.headers.map(h => `<th>${h}</th>`).join('')}</tr></thead>
-            <tbody>${rowsHtml}</tbody>
-          </table>
-        `;
-      });
-      const html = `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>${activeModel?.name || 'Model'} - Complete Results Report</title>
-  <style>
-    @page { size: auto; margin: 15mm; }
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; padding: 28px; line-height: 1.5; }
-    h1 { font-size: 22px; margin-bottom: 4px; font-weight: 700; color: #0f172a; }
-    .meta { font-size: 12px; color: #64748b; margin-bottom: 24px; border-bottom: 1px solid #e2e8f0; padding-bottom: 12px; }
-    table { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 16px; page-break-inside: auto; }
-    tr { page-break-inside: avoid; page-break-after: auto; }
-    th, td { border: 1px solid #cbd5e1; padding: 6px 10px; text-align: left; }
-    th { background: #f8fafc; font-weight: 600; color: #334155; }
-    td { font-variant-numeric: tabular-nums; }
-  </style>
-</head>
-<body>
-  <h1>${activeModel?.name || 'Model'} — Complete PLS-SEM Results</h1>
-  <div class="meta">Study: <strong>${activeStudy?.name || 'Study'}</strong> &nbsp;|&nbsp; Generated: ${new Date().toLocaleString()}</div>
-  ${tablesHtml}
-  ${format === 'pdf' ? `
-  <script>
-    window.onload = function() {
-      setTimeout(function() { window.print(); }, 200);
-    };
-  </script>` : ''}
-</body>
-</html>`;
-      if (format === 'html') {
-        const blob = new Blob([html], { type: 'text/html' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${activeModel?.name || 'Model'}_All_Tables.html`;
-        a.click();
-        URL.revokeObjectURL(url);
-        setSaveToast('All tables exported as HTML');
-        setTimeout(() => setSaveToast(null), 2500);
-      } else {
-        const printWin = window.open('', '_blank');
-        if (printWin) {
-          printWin.document.write(html);
-          printWin.document.close();
-        } else {
-          window.print();
-        }
-      }
     }
   };
 
@@ -2514,20 +1964,13 @@ const ModelEditor = () => {
   }, [activeStudy?.path]);
 
   useEffect(() => {
-    // Add global sync method for color pickers
-    (window as any).syncColorPickers = (fill: string, border: string, text: string) => {
-      if (fill) setActiveFill(fill);
-      if (border) setActiveBorder(border);
-      if (text) setActiveText(text);
-    };
-
     isCanvasLoadingRef.current = true;
     suppressStaleCheckRef.current = true;
     loadModelCanvasState({ nodes: [], edges: [] });
 
     // Add a tiny delay to ensure DOM is ready
     const timer = setTimeout(async () => {
-      initModelCanvas();
+      initModelCanvas({ cbsem: isCbsem, family });
 
       if (activeStudy?.path) {
         try {
@@ -2603,27 +2046,6 @@ const ModelEditor = () => {
     }, 120);
 
 
-    const handleColorPickerClosed = (e: any) => {
-      const { id, color } = e.detail;
-      if (!color) return;
-      if (id === 'picker-fill') {
-        setActiveFill(color);
-        if (!isDefaultColor(color)) {
-          setRecentFills(prev => [...prev.filter(c => c.toLowerCase() !== color.toLowerCase()), color].slice(-3));
-        }
-      } else if (id === 'picker-border') {
-        setActiveBorder(color);
-        if (!isDefaultColor(color)) {
-          setRecentBorders(prev => [...prev.filter(c => c.toLowerCase() !== color.toLowerCase()), color].slice(-3));
-        }
-      } else if (id === 'picker-text') {
-        setActiveText(color);
-        if (!isDefaultColor(color)) {
-          setRecentTextColors(prev => [...prev.filter(c => c.toLowerCase() !== color.toLowerCase()), color].slice(-3));
-        }
-      }
-    };
-    
     const handleCanvasChanged = () => {
       if (isCanvasLoadingRef.current || suppressStaleCheckRef.current) return;
       if (currentViewRef.current !== 'model') return;
@@ -2639,7 +2061,6 @@ const ModelEditor = () => {
       } catch (e) {}
     };
 
-    document.addEventListener('color-picker-closed', handleColorPickerClosed);
     window.addEventListener('canvas-changed', handleCanvasChanged);
 
     const handleModSelected = (e: any) => {
@@ -2656,35 +2077,1001 @@ const ModelEditor = () => {
       }
     };
 
-    const handleModelStylesReset = () => {
-      setActiveFill('#ffffff');
-      setActiveBorder('#334155');
-      setActiveText('#0f172a');
-      setActiveArrowColor('#0f172a');
-      setActiveBorderWeight(1.5);
-      setEdgeLineStyle('solid');
-      setEdgeArrowhead('solid');
-    };
-
     window.addEventListener('moderation-selected', handleModSelected);
     window.addEventListener('selectionChange', handleSelectionChange);
     window.addEventListener('keydown', handleKeyDownMod);
-    window.addEventListener('model-styles-reset', handleModelStylesReset);
 
     return () => {
       clearTimeout(timer);
       if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
-      document.removeEventListener('color-picker-closed', handleColorPickerClosed);
       window.removeEventListener('canvas-changed', handleCanvasChanged);
       window.removeEventListener('moderation-selected', handleModSelected);
       window.removeEventListener('selectionChange', handleSelectionChange);
       window.removeEventListener('keydown', handleKeyDownMod);
-      window.removeEventListener('model-styles-reset', handleModelStylesReset);
       setCanvasResults(null);
       loadModelCanvasState({ nodes: [], edges: [] });
       (window as any).__canvasCleanup?.();
     };
-  }, [activeStudy?.path, effectiveModelId]);
+  }, [activeStudy?.path, effectiveModelId, family]);
+
+
+  async function exportResults(scope: 'current' | 'all', format: ResultExportFormat) {
+    if (exportingResults.current) return;
+    exportingResults.current = true;
+    try {
+      const analysis = activeResultTab.startsWith('analysis_') ? { id: activeCalculation, data: analysisResultsMap[activeCalculation] } : null;
+      let mediation = analysisResultsMap.mediation;
+      if (scope === 'all' && !analysis && !plsResults?.is_mga && !mediation && availableAnalyses.includes('mediation') && activeStudy?.path) {
+        const loaded = await api.loadProjectResults(activeStudy.path, 'pls', effectiveModelId || undefined, 'mediation');
+        if (!loaded.results) throw new Error(loaded.error || 'Could not load the saved mediation tables.');
+        mediation = loaded.results;
+      }
+      const groups = moderationSections(plsResults?.moderation, plsResults);
+      const pages = getResultExportPages({
+        snapshot: false,
+        hasRunDetails: hasRunDetails(plsResults),
+        hasRedundancy: !!plsResults?.convergent_validity_redundancy,
+        hasBootstrap: !!(plsResults?.bootstrap || plsResults?.significance),
+        hasSpecificIndirect: plsResults?.is_mga ? !!plsResults?.mga_report?.specificIndirectEffects?.length
+          : !!(plsResults?.effects_decomposition?.specific_indirect?.length || plsResults?.structural?.specific_indirect?.length || mediation),
+        isMga: !!plsResults?.is_mga,
+        hasMicom: plsResults?.mga_type === 'permutation',
+        hasModeration: groups.length > 0,
+        moderationSections: groups,
+      });
+      const paginate = activeResultTab === 'construct_scores'
+        || (analysis?.data?.case_results?.length > 100 && standaloneAnalysisSectionIndex(activeResultTab) === 2);
+      const sections = scope === 'current' ? paginate
+        ? allResultSections([{ id: 'current', title: reportTabDetails.title, group: reportTabDetails.title,
+          content: renderResultTables(activeResultTab, true) }])
+        : currentResultSections(exportTableArea.current, reportTabDetails.title)
+        : allResultSections(analysis ? [
+          { id: 'analysis', title: resultCalculationLabel(analysis.id), group: 'Results',
+            content: <StandaloneAnalysisResults id={analysis.id} data={analysis.data} /> },
+          { id: 'run_details', title: 'Run details', group: 'Run details',
+            content: <AnalysisRunDetails id={analysis.id} data={analysis.data} /> },
+        ] : pages.map(page => ({ ...page, content: renderResultTables(page.id, true, mediation) })));
+      if (!sections.length) {
+        setSaveToast('No result tables are available to export.');
+        return;
+      }
+      const config: ReportConfig = {
+        modelName: activeModel?.name || 'Model',
+        studyName: activeStudy?.name,
+        datasetName: activeDataset?.filename,
+        svgElement: scope === 'all' ? document.querySelector<SVGSVGElement>('#view-model #model-svg') : null,
+        calculationName: analysis ? resultCalculationLabel(analysis.id) : plsResults?.is_mga
+          ? (plsResults?.mga_type === 'permutation' ? 'Permutation MGA' : 'Bootstrap MGA')
+          : (plsResults?.is_consistent ? 'Consistent PLS-SEM' : 'PLS-SEM'),
+        reportTitle: scope === 'current' ? reportTabDetails.title : 'Results report',
+        includeDiagram: scope === 'all',
+        plsResults: analysis ? analysis.data : plsResults,
+        providedSections: sections,
+      };
+      if (format === 'report') setReportExportConfig(config);
+      else if (await exportResultFile(config, format)) {
+        setSaveToast(`${sections.length} ${sections.length === 1 ? 'table' : 'tables'} exported`);
+        setTimeout(() => setSaveToast(null), 3000);
+      }
+    } catch (error) {
+      console.error('Results export failed:', error);
+      setSaveToast(error instanceof Error ? error.message : 'Could not export the results.');
+    } finally {
+      exportingResults.current = false;
+    }
+  }
+
+  function renderResultTables(activeResultTab: string, forExport = false, mediation = analysisResultsMap.mediation) {
+    const currentTabId = !plsResults?.is_mga && activeResultTab.includes('__') ? activeResultTab.split('__')[0] : activeResultTab;
+    return (
+      <div className="table-container">
+        <div className={currentTabId.startsWith('analysis_') ? undefined : 'scientific-table-wrap'}>
+          {currentTabId.startsWith('analysis_') ? (
+            analysisLoading[activeCalculation] ? <p className="results-empty-note">Loading analysis output…</p> : analysisErrors[activeCalculation] ? <p className="results-empty-note">{analysisErrors[activeCalculation]} <button type="button" onClick={() => void loadAnalysis(activeCalculation)}>Retry</button></p> : currentTabId === 'analysis_run_details' ? <div className="scientific-table-wrap"><AnalysisRunDetails id={activeCalculation} data={analysisResultsMap[activeCalculation]} /></div> : <>{activeCalculation === 'gsca' && standaloneAnalysisSectionIndex(activeResultTab) === 0 && analysisResultsMap.gsca?.component_scores && (
+              <button type="button" className="results-tool-btn" disabled={savingGscaScores} onClick={() => void saveGscaScores()}>
+                {savingGscaScores ? 'Saving scores…' : 'Save component scores as dataset'}
+              </button>
+            )}<StandaloneAnalysisResults id={activeCalculation} data={analysisResultsMap[activeCalculation]} section={standaloneAnalysisSectionIndex(activeResultTab)} forExport={forExport} /></>
+          ) : plsResults?.is_mga && plsResults?.mga_report ? (
+            <MgaActiveTableView
+              report={plsResults.mga_report}
+              activeTab={activeResultTab}
+            />
+          ) : currentTabId.startsWith('moderation') && plsResults?.moderation ? (
+            <ModerationDetails data={plsResults.moderation} results={plsResults} section={currentTabId.split('::')[1] ?? '0'} />
+          ) : currentTabId === 'specific_indirect_effects' && (plsResults || analysisResultsMap.mediation || analysisLoading.mediation || analysisErrors.mediation) ? (
+            <>
+              {analysisLoading.mediation && <p className="results-empty-note">Loading mediation results...</p>}
+              {analysisErrors.mediation && <p className="results-empty-note">{analysisErrors.mediation} <button type="button" onClick={() => void loadAnalysis('mediation')}>Retry</button></p>}
+              <SpecificIndirectResults results={plsResults} mediation={mediation} mediationStale={analysisStale.mediation} />
+            </>
+          ) : !plsResults ? (
+            <div style={{ padding: '60px 20px', textAlign: 'center', color: '#64748b' }}>
+              <svg style={{ width: 48, height: 48, margin: '0 auto 16px', color: '#94a3b8' }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5}>
+                <path d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+              </svg>
+              <h3 style={{ margin: '0 0 8px', fontSize: '16px', fontWeight: 600, color: '#334155' }}>Model estimates unavailable</h3>
+              <p style={{ margin: 0, fontSize: '13px' }}>{isStructured ? 'Choose Calculate to estimate this model.' : isCbsem ? 'Run CB-SEM to estimate factor loadings, structural paths and model fit.' : 'Run the PLS-SEM algorithm to display the core model estimates. Any completed analysis output is shown below.'}</p>
+            </div>
+          ) : currentTabId === 'path_coefficients' ? (
+            getTableMode('path_coefficients') === 'matrix' ? (
+              <table className="scientific-table">
+                <thead>
+                  <tr>
+                    <th>
+                      <TableHeaderToggle
+                        label="Source \ Target"
+                        mode={getTableMode('path_coefficients')}
+                        onToggle={(m) => setTableMode('path_coefficients', m)}
+                      />
+                    </th>
+                    {targetConstructs.map(c => (
+                      <th key={c}>{getConstructName(c)}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {resultConstructs.map(sourceC => (
+                    <tr key={sourceC}>
+                      <td>
+                        {renderConstructLabel(sourceC)}
+                      </td>
+                      {targetConstructs.map(targetC => {
+                        const val = plsResults.structural?.path_coefficients?.[targetC]?.[sourceC];
+                        if (val !== undefined && val !== null) {
+                          return (
+                            <td key={targetC} className="cell-sig">
+                              <div className="cell-value">{fmt(val)}</div>
+                            </td>
+                          );
+                        }
+                        return <td key={targetC} className="cell-empty">—</td>;
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <table className="scientific-table">
+                <thead>
+                  <tr>
+                    <th>
+                      <TableHeaderToggle
+                        label="Predictor (From)"
+                        mode={getTableMode('path_coefficients')}
+                        onToggle={(m) => setTableMode('path_coefficients', m)}
+                      />
+                    </th>
+                    <th>Target (To)</th>
+                    <th>Path Coefficient (β)</th>
+                    <th>f² Effect Size</th>
+                    <th>Inner VIF</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {Object.entries(plsResults.structural?.path_coefficients || {}).flatMap(([target, preds]: [string, any]) =>
+                    Object.entries(preds || {}).map(([pred, val]: [string, any]) => {
+                      const f2 = plsResults.structural?.f_squared?.[target]?.[pred];
+                      const vif = plsResults.structural?.inner_vif?.[target]?.[pred];
+                      return (
+                        <tr key={`${pred}->${target}`}>
+                          <td>
+                            {renderConstructLabel(pred)}
+                          </td>
+                          <td>
+                            {renderConstructLabel(target)}
+                          </td>
+                          <td className="cell-sig">
+                            <div className="cell-value">{fmt(val)}</div>
+                          </td>
+                          <td>{f2 !== undefined ? fmt(f2) : '—'}</td>
+                          <td>{vif != null ? fmt(vif) : '—'}</td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            )
+          ) : currentTabId === 'total_indirect_effects' ? (
+            getTableMode('total_indirect_effects') === 'matrix' ? (
+              <table className="scientific-table">
+                <thead>
+                  <tr>
+                    <th>
+                      <TableHeaderToggle
+                        label="Source \ Target"
+                        mode={getTableMode('total_indirect_effects')}
+                        onToggle={(m) => setTableMode('total_indirect_effects', m)}
+                      />
+                    </th>
+                    {targetConstructs.map(c => (
+                      <th key={c}>{getConstructName(c)}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {resultConstructs.map(sourceC => (
+                    <tr key={sourceC}>
+                      <td>
+                        {renderConstructLabel(sourceC)}
+                      </td>
+                      {targetConstructs.map(targetC => {
+                        if (sourceC === targetC) return <td key={targetC} className="cell-empty">—</td>;
+                        const eff = (plsResults.structural?.effects || []).find((e: any) => e.from === sourceC && e.to === targetC);
+                        if (eff && eff.indirect !== undefined && eff.indirect !== null) {
+                          return (
+                            <td key={targetC} className="cell-sig">
+                              <div className="cell-value">{fmt(eff.indirect)}</div>
+                            </td>
+                          );
+                        }
+                        return <td key={targetC} className="cell-empty">—</td>;
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <table className="scientific-table">
+                <thead>
+                  <tr>
+                    <th>
+                      <TableHeaderToggle
+                        label="Source (From)"
+                        mode={getTableMode('total_indirect_effects')}
+                        onToggle={(m) => setTableMode('total_indirect_effects', m)}
+                      />
+                    </th>
+                    <th>Target (To)</th>
+                    <th>Indirect Effect</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(plsResults.structural?.effects || []).map((eff: any, idx: number) => (
+                    <tr key={idx}>
+                      <td>
+                        {renderConstructLabel(eff.from)}
+                      </td>
+                      <td>
+                        {renderConstructLabel(eff.to)}
+                      </td>
+                      <td className="cell-sig">
+                        <div className="cell-value">{fmt(eff.indirect)}</div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )
+          ) : currentTabId === 'total_effects' ? (
+            getTableMode('total_effects') === 'matrix' ? (
+              <table className="scientific-table">
+                <thead>
+                  <tr>
+                    <th>
+                      <TableHeaderToggle
+                        label="Source \ Target"
+                        mode={getTableMode('total_effects')}
+                        onToggle={(m) => setTableMode('total_effects', m)}
+                      />
+                    </th>
+                    {targetConstructs.map(c => (
+                      <th key={c}>{getConstructName(c)}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {resultConstructs.map(sourceC => (
+                    <tr key={sourceC}>
+                      <td>
+                        {renderConstructLabel(sourceC)}
+                      </td>
+                      {targetConstructs.map(targetC => {
+                        if (sourceC === targetC) return <td key={targetC} className="cell-empty">—</td>;
+                        const eff = (plsResults.structural?.effects || []).find((e: any) => e.from === sourceC && e.to === targetC);
+                        if (eff && eff.total !== undefined && eff.total !== null) {
+                          return (
+                            <td key={targetC} className="cell-sig">
+                              <div className="cell-value">{fmt(eff.total)}</div>
+                            </td>
+                          );
+                        }
+                        return <td key={targetC} className="cell-empty">—</td>;
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <table className="scientific-table">
+                <thead>
+                  <tr>
+                    <th>
+                      <TableHeaderToggle
+                        label="Source (From)"
+                        mode={getTableMode('total_effects')}
+                        onToggle={(m) => setTableMode('total_effects', m)}
+                      />
+                    </th>
+                    <th>Target (To)</th>
+                    <th>Direct Effect</th>
+                    <th>Indirect Effect</th>
+                    <th>Total Effect</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(plsResults.structural?.effects || []).map((eff: any, idx: number) => (
+                    <tr key={idx}>
+                      <td>
+                        {renderConstructLabel(eff.from)}
+                      </td>
+                      <td>
+                        {renderConstructLabel(eff.to)}
+                      </td>
+                      <td>{fmt(eff.direct)}</td>
+                      <td>{fmt(eff.indirect)}</td>
+                      <td className="cell-sig">
+                        <div className="cell-value">{fmt(eff.total)}</div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )
+          ) : currentTabId === 'outer_loadings' ? (
+            getTableMode('outer_loadings') === 'matrix' ? (
+              <table className="scientific-table">
+                <thead>
+                  <tr>
+                    <th>
+                      <TableHeaderToggle
+                        label="Indicator \ Construct"
+                        mode={getTableMode('outer_loadings')}
+                        onToggle={(m) => setTableMode('outer_loadings', m)}
+                      />
+                    </th>
+                    {resultConstructs.map(c => (
+                      <th key={c}>{getConstructName(c)}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {allIndicators.map(iid => (
+                    <tr key={iid}>
+                      <td><strong>{getIndicatorName(iid)}</strong></td>
+                      {resultConstructs.map(cid => {
+                        const val = plsResults.measurement?.outer_loadings?.[cid]?.[iid];
+                        if (val !== undefined && val !== null) {
+                          const num = Number(val);
+                          const isHigh = num >= 0.708;
+                          return (
+                            <td key={cid} className={isHigh ? 'cell-sig' : 'cell-ns'}>
+                              <div className="cell-value">{fmt(num)}</div>
+                            </td>
+                          );
+                        }
+                        return <td key={cid} className="cell-empty">—</td>;
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <table className="scientific-table">
+                <thead>
+                  <tr>
+                    <th>
+                      <TableHeaderToggle
+                        label="Construct"
+                        mode={getTableMode('outer_loadings')}
+                        onToggle={(m) => setTableMode('outer_loadings', m)}
+                      />
+                    </th>
+                    <th>Indicator</th>
+                    <th>Outer Loading (λ)</th>
+                    <th>Indicator Reliability (λ²)</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {Object.entries(plsResults.measurement?.outer_loadings || {}).flatMap(([cid, loads]: [string, any]) =>
+                    Object.entries(loads || {}).map(([iid, val]: [string, any]) => {
+                      const loadNum = Number(val);
+                      const rel = plsResults.measurement?.indicator_reliability?.[cid]?.[iid] ?? (loadNum * loadNum);
+                      const isHigh = loadNum >= 0.708;
+                      return (
+                        <tr key={`${cid}-${iid}`}>
+                          <td>
+                            <div className="construct-label">
+                              <div className="construct-dot" style={{ background: constructPalette[cid] || '#6366f1' }} />
+                              <span className="construct-name">{getConstructName(cid)}</span>
+                            </div>
+                          </td>
+                          <td><strong>{getIndicatorName(iid)}</strong></td>
+                          <td className={isHigh ? 'cell-sig' : 'cell-ns'}>
+                            <div className="cell-value">{fmt(loadNum)}</div>
+                          </td>
+                          <td>{fmt(rel)}</td>
+                          <td>
+                            <span style={{
+                              padding: '2px 8px',
+                              borderRadius: '4px',
+                              fontSize: '11px',
+                              fontWeight: 600,
+                              backgroundColor: isHigh ? '#dcfce7' : (loadNum >= 0.6 ? '#fef3c7' : '#fee2e2'),
+                              color: isHigh ? '#166534' : (loadNum >= 0.6 ? '#92400e' : '#991b1b')
+                            }}>
+                              {isHigh ? 'Established (λ ≥ 0.708)' : (loadNum >= 0.6 ? 'Acceptable' : 'Low (< 0.60)')}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            )
+          ) : currentTabId === 'outer_weights' ? (
+            getTableMode('outer_weights') === 'matrix' ? (
+              <table className="scientific-table">
+                <thead>
+                  <tr>
+                    <th>
+                      <TableHeaderToggle
+                        label="Indicator \ Construct"
+                        mode={getTableMode('outer_weights')}
+                        onToggle={(m) => setTableMode('outer_weights', m)}
+                      />
+                    </th>
+                    {resultConstructs.map(c => (
+                      <th key={c}>{getConstructName(c)}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {allIndicators.map(iid => (
+                    <tr key={iid}>
+                      <td><strong>{getIndicatorName(iid)}</strong></td>
+                      {resultConstructs.map(cid => {
+                        const val = plsResults.measurement?.outer_weights?.[cid]?.[iid];
+                        if (val !== undefined && val !== null) {
+                          return (
+                            <td key={cid} className="cell-sig">
+                              <div className="cell-value">{fmt(val)}</div>
+                            </td>
+                          );
+                        }
+                        return <td key={cid} className="cell-empty">—</td>;
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <table className="scientific-table">
+                <thead>
+                  <tr>
+                    <th>
+                      <TableHeaderToggle
+                        label="Construct"
+                        mode={getTableMode('outer_weights')}
+                        onToggle={(m) => setTableMode('outer_weights', m)}
+                      />
+                    </th>
+                    <th>Indicator</th>
+                    <th>Outer Weight (w)</th>
+                    <th>Outer VIF</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {Object.entries(plsResults.measurement?.outer_weights || {}).flatMap(([cid, weights]: [string, any]) =>
+                    Object.entries(weights || {}).map(([iid, val]: [string, any]) => {
+                      const vif = plsResults.measurement?.outer_vif?.[cid]?.[iid];
+                      return (
+                        <tr key={`${cid}-${iid}`}>
+                          <td>
+                            <div className="construct-label">
+                              <div className="construct-dot" style={{ background: constructPalette[cid] || '#6366f1' }} />
+                              <span className="construct-name">{getConstructName(cid)}</span>
+                            </div>
+                          </td>
+                          <td><strong>{getIndicatorName(iid)}</strong></td>
+                          <td className="cell-sig">
+                            <div className="cell-value">{fmt(val)}</div>
+                          </td>
+                          <td>{vif != null ? fmt(vif) : '—'}</td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            )
+          ) : currentTabId === 'r_squared' ? (
+            <table className="scientific-table">
+              <thead>
+                <tr>
+                  <th>Endogenous Construct</th>
+                  <th>R-Square (R²)</th>
+                  <th>R-Square Adjusted</th>
+                  <th>Variance Explained</th>
+                  <th>Explanatory Power</th>
+                </tr>
+              </thead>
+              <tbody>
+                {Object.entries(plsResults.structural?.r_squared || {}).map(([cid, val]: [string, any]) => {
+                  const r2 = Number(val);
+                  const r2Adj = Number(plsResults.structural?.r_squared_adj?.[cid] ?? r2);
+                  const power = r2 >= 0.67 ? 'Substantial' : (r2 >= 0.33 ? 'Moderate' : (r2 >= 0.19 ? 'Weak' : 'Very weak'));
+                  return (
+                    <tr key={cid}>
+                      <td>
+                        <div className="construct-label">
+                          <div className="construct-dot" style={{ background: constructPalette[cid] || '#6366f1' }} />
+                          <span className="construct-name">{getConstructName(cid)}</span>
+                        </div>
+                      </td>
+                      <td className="cell-sig">
+                        <div className="cell-value">{fmt(r2)}</div>
+                      </td>
+                      <td>{fmt(r2Adj)}</td>
+                      <td>{fmt(r2 * 100)}%</td>
+                      <td>
+                        <span style={{
+                          padding: '2px 8px',
+                          borderRadius: '4px',
+                          fontSize: '11px',
+                          fontWeight: 600,
+                          backgroundColor: r2 >= 0.33 ? '#dcfce7' : '#fef3c7',
+                          color: r2 >= 0.33 ? '#166534' : '#92400e'
+                        }}>
+                          {power}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          ) : currentTabId === 'f_squared' ? (
+            getTableMode('f_squared') === 'matrix' ? (
+              <table className="scientific-table">
+                <thead>
+                  <tr>
+                    <th>
+                      <TableHeaderToggle
+                        label="Predictor \ Target"
+                        mode={getTableMode('f_squared')}
+                        onToggle={(m) => setTableMode('f_squared', m)}
+                      />
+                    </th>
+                    {targetConstructs.map(c => (
+                      <th key={c}>{getConstructName(c)}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {resultConstructs.map(pred => (
+                    <tr key={pred}>
+                      <td>
+                        {renderConstructLabel(pred)}
+                      </td>
+                      {targetConstructs.map(tgt => {
+                        const val = plsResults.structural?.f_squared?.[tgt]?.[pred];
+                        if (val !== undefined && val !== null) {
+                          const f2 = Number(val);
+                          const isHigh = f2 >= 0.15;
+                          return (
+                            <td key={tgt} className={isHigh ? 'cell-sig' : ''}>
+                              <div className="cell-value">{fmt(f2)}</div>
+                            </td>
+                          );
+                        }
+                        return <td key={tgt} className="cell-empty">—</td>;
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <table className="scientific-table">
+                <thead>
+                  <tr>
+                    <th>
+                      <TableHeaderToggle
+                        label="Predictor (From)"
+                        mode={getTableMode('f_squared')}
+                        onToggle={(m) => setTableMode('f_squared', m)}
+                      />
+                    </th>
+                    <th>Target (To)</th>
+                    <th>f² Value</th>
+                    <th>Effect Size Interpretation</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {Object.entries(plsResults.structural?.f_squared || {}).flatMap(([target, preds]: [string, any]) =>
+                    Object.entries(preds || {}).map(([pred, val]: [string, any]) => {
+                      const f2 = Number(val);
+                      const interp = f2 >= 0.35 ? 'Large effect (≥ 0.35)' : (f2 >= 0.15 ? 'Medium effect (≥ 0.15)' : (f2 >= 0.02 ? 'Small effect (≥ 0.02)' : 'Negligible (< 0.02)'));
+                      return (
+                        <tr key={`${pred}->${target}`}>
+                          <td>
+                            {renderConstructLabel(pred)}
+                          </td>
+                          <td>
+                            {renderConstructLabel(target)}
+                          </td>
+                          <td className="cell-sig">
+                            <div className="cell-value">{fmt(f2)}</div>
+                          </td>
+                          <td>
+                            <span style={{
+                              padding: '2px 8px',
+                              borderRadius: '4px',
+                              fontSize: '11px',
+                              fontWeight: 600,
+                              backgroundColor: f2 >= 0.15 ? '#dcfce7' : (f2 >= 0.02 ? '#fef3c7' : '#f1f5f9'),
+                              color: f2 >= 0.15 ? '#166534' : (f2 >= 0.02 ? '#92400e' : '#475569')
+                            }}>
+                              {interp}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            )) : currentTabId === 'reliability' ? (
+            <table className="scientific-table">
+              <thead>
+                <tr>
+                  <th>Construct</th>
+                  <th>Cronbach's Alpha (α)</th>
+                  <th>Composite Reliability (CR)</th>
+                  <th>rho_A (ρA)</th>
+                  <th>AVE</th>
+                  <th>Evaluation</th>
+                </tr>
+              </thead>
+              <tbody>
+                {measurementConstructs.map(cid => {
+                  const rv = plsResults.reliability_and_validity || {};
+                  const construct = (plsResults.latent_variables || []).find((item: any) => item.id === cid);
+                  const formative = String(construct?.type || '').toLowerCase() === 'formative';
+                  const alpha = formative ? null : rv.cronbachs_alpha?.[cid] ?? null;
+                  const cr = formative ? null : rv.composite_reliability?.[cid] ?? null;
+                  const rhoA = formative ? null : rv.rho_a?.[cid] ?? null;
+                  const ave = formative ? null : rv.ave?.[cid] ?? null;
+                  const isGood = cr == null || ave == null ? null : cr >= 0.7 && ave >= 0.5;
+                  return (
+                    <tr key={cid}>
+                      <td>
+                        <div className="construct-label">
+                          <div className="construct-dot" style={{ background: constructPalette[cid] || '#6366f1' }} />
+                          <span className="construct-name">{getConstructName(cid)}</span>
+                        </div>
+                      </td>
+                      <td className={alpha == null ? '' : alpha >= 0.7 ? 'cell-sig' : 'cell-ns'}>{fmt(alpha)}</td>
+                      <td className={cr == null ? '' : cr >= 0.7 ? 'cell-sig' : 'cell-ns'}>{fmt(cr)}</td>
+                      <td>{fmt(rhoA)}</td>
+                      <td className={ave == null ? '' : ave >= 0.5 ? 'cell-sig' : 'cell-ns'}>{fmt(ave)}</td>
+                      <td>
+                        <span style={{
+                          padding: '2px 8px',
+                          borderRadius: '4px',
+                          fontSize: '11px',
+                          fontWeight: 600,
+                          backgroundColor: isGood == null ? 'var(--color-bg-raised)' : isGood ? '#dcfce7' : '#fee2e2',
+                          color: isGood == null ? 'var(--color-text-muted)' : isGood ? '#166534' : '#991b1b'
+                        }}>
+                          {formative ? 'Not applicable to formative constructs' : isGood == null ? 'Not available' : isGood ? 'Meets CR and AVE references' : 'Review model'}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          ) : ['discriminant', 'discriminant_htmt', 'discriminant_fornell'].includes(currentTabId) ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '28px' }}>
+              {currentTabId !== 'discriminant_fornell' && <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 'var(--radius-md, 8px)', overflow: 'hidden' }}>
+                <div className="results-table-section-title">Heterotrait--Monotrait Ratio (HTMT)</div>
+                {getTableMode('htmt') === 'matrix' ? (
+                  <table className="scientific-table">
+                    <thead>
+                      <tr>
+                        <th>
+                          <TableHeaderToggle
+                            label="Construct"
+                            mode={getTableMode('htmt')}
+                            onToggle={(m) => setTableMode('htmt', m)}
+                          />
+                        </th>
+                        {measurementConstructs.map(c => <th key={c}>{getConstructName(c)}</th>)}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {measurementConstructs.map(c1 => (
+                        <tr key={c1}>
+                          <td>
+                            <div className="construct-label">
+                              <div className="construct-dot" style={{ background: constructPalette[c1] || '#6366f1' }} />
+                              <span className="construct-name">{getConstructName(c1)}</span>
+                            </div>
+                          </td>
+                          {measurementConstructs.map(c2 => {
+                            if (c1 === c2) return <td key={c2} className="cell-empty">—</td>;
+                            const htmtVal = plsResults.reliability_and_validity?.htmt?.[c1]?.[c2];
+                            if (htmtVal !== undefined && htmtVal !== null) {
+                              const num = Number(htmtVal);
+                              const ok = num < 0.85;
+                              return (
+                                <td key={c2} className={ok ? 'cell-sig' : 'cell-ns'}>
+                                  <div className="cell-value">{fmt(num)}</div>
+                                </td>
+                              );
+                            }
+                            return <td key={c2} className="cell-empty">—</td>;
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <table className="scientific-table">
+                    <thead>
+                      <tr>
+                        <th>
+                          <TableHeaderToggle
+                            label="Construct 1"
+                            mode={getTableMode('htmt')}
+                            onToggle={(m) => setTableMode('htmt', m)}
+                          />
+                        </th>
+                        <th>Construct 2</th>
+                        <th>HTMT Ratio</th>
+                        <th>Evaluation</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {measurementConstructs.flatMap((c1, i) =>
+                        measurementConstructs.slice(i + 1).map(c2 => {
+                          const val = plsResults.reliability_and_validity?.htmt?.[c1]?.[c2] ??
+                                      plsResults.reliability_and_validity?.htmt?.[c2]?.[c1];
+                          if (val === undefined || val === null) return null;
+                          const num = Number(val);
+                          const isOk = num < 0.85;
+                          const isAcceptable = num < 0.90;
+                          return (
+                            <tr key={`${c1}-${c2}`}>
+                              <td>
+                                <div className="construct-label">
+                                  <div className="construct-dot" style={{ background: constructPalette[c1] || '#6366f1' }} />
+                                  <span className="construct-name">{getConstructName(c1)}</span>
+                                </div>
+                              </td>
+                              <td>
+                                <div className="construct-label">
+                                  <div className="construct-dot" style={{ background: constructPalette[c2] || '#0ea5e9' }} />
+                                  <span className="construct-name">{getConstructName(c2)}</span>
+                                </div>
+                              </td>
+                              <td className={isOk ? 'cell-sig' : 'cell-ns'}>
+                                <div className="cell-value">{fmt(num)}</div>
+                              </td>
+                              <td>
+                                <span style={{
+                                  padding: '2px 8px',
+                                  borderRadius: '4px',
+                                  fontSize: '11px',
+                                  fontWeight: 600,
+                                  backgroundColor: isOk ? '#dcfce7' : (isAcceptable ? '#fef3c7' : '#fee2e2'),
+                                  color: isOk ? '#166534' : (isAcceptable ? '#92400e' : '#991b1b')
+                                }}>
+                                  {isOk ? 'Established (< 0.85)' : (isAcceptable ? 'Acceptable (< 0.90)' : 'High (≥ 0.90)')}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      ).filter(Boolean)}
+                    </tbody>
+                  </table>
+                )}
+              </div>}
+
+              {currentTabId === 'discriminant_fornell' && <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 'var(--radius-md, 8px)', overflow: 'hidden' }}>
+                <div className="results-table-section-title">Fornell--Larcker Criterion</div>
+                {getTableMode('fornell_larcker') === 'matrix' ? <table className="scientific-table">
+                  <thead>
+                    <tr>
+                      <th><TableHeaderToggle label="Construct" mode={getTableMode('fornell_larcker')} onToggle={(m) => setTableMode('fornell_larcker', m)} /></th>
+                      {measurementConstructs.map(c => <th key={c}>{getConstructName(c)}</th>)}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {measurementConstructs.map(c1 => (
+                      <tr key={c1}>
+                        <td>
+                          <div className="construct-label">
+                            <div className="construct-dot" style={{ background: constructPalette[c1] || '#6366f1' }} />
+                            <span className="construct-name">{getConstructName(c1)}</span>
+                          </div>
+                        </td>
+                        {measurementConstructs.map(c2 => {
+                          const flVal = plsResults.reliability_and_validity?.fornell_larcker?.[c1]?.[c2];
+                          if (flVal !== undefined) {
+                            const isDiag = c1 === c2;
+                            return (
+                              <td key={c2} style={isDiag ? { backgroundColor: '#f1f5f9', fontWeight: 700 } : {}}>
+                                <div>{fmt(flVal)}</div>
+                              </td>
+                            );
+                          }
+                          return <td key={c2} className="cell-empty">—</td>;
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table> : <table className="scientific-table">
+                  <thead><tr><th><TableHeaderToggle label="Construct 1" mode={getTableMode('fornell_larcker')} onToggle={(m) => setTableMode('fornell_larcker', m)} /></th><th>Construct 2</th><th>Correlation</th></tr></thead>
+                  <tbody>{measurementConstructs.flatMap((c1, index) => measurementConstructs.slice(index + 1).map(c2 => {
+                    const value = plsResults.reliability_and_validity?.fornell_larcker?.[c1]?.[c2] ?? plsResults.reliability_and_validity?.fornell_larcker?.[c2]?.[c1];
+                    return <tr key={`${c1}-${c2}`}><td>{getConstructName(c1)}</td><td>{getConstructName(c2)}</td><td>{fmt(value)}</td></tr>;
+                  }))}</tbody>
+                </table>}
+              </div>}
+            </div>
+          ) : ['collinearity', 'collinearity_inner', 'collinearity_outer'].includes(currentTabId) ? (
+            <CollinearityResults results={plsResults} section={currentTabId === 'collinearity_outer' ? 'outer' : 'inner'} constructName={getConstructName} indicatorName={getIndicatorName} />
+          ) : currentTabId === 'convergent_validity_redundancy' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <h4 style={{ margin: 0, fontSize: '14px', fontWeight: 600, color: '#1e293b' }}>
+                  Convergent Validity of Formative Constructs (Redundancy Analysis)
+                </h4>
+              </div>
+              <table className="scientific-table">
+                <thead>
+                  <tr>
+                    <th>Formative construct</th>
+                    <th>Global item construct</th>
+                    <th>Path coefficient</th>
+                    {plsResults.convergent_validity_redundancy?.some((r: any) => r.bootstrap) && (
+                      <>
+                        <th>Mean</th>
+                        <th>SD</th>
+                        <th>t Value</th>
+                        <th>p Value</th>
+                        <th>95% CI</th>
+                      </>
+                    )}
+                    <th>R² of global item</th>
+                    <th>Threshold</th>
+                    <th>Result</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(plsResults.convergent_validity_redundancy || []).map((row: any, idx: number) => {
+                    const isSupported = row.supported || (row.path_coefficient >= 0.70);
+                    const b = row.bootstrap;
+                    return (
+                      <tr key={idx}>
+                        <td>
+                          <strong>{row.formative_construct}</strong>
+                        </td>
+                        <td>
+                          <strong>{row.global_construct}</strong>
+                        </td>
+                        <td className="cell-sig">
+                          <div className="cell-value">{fmt(row.path_coefficient)}</div>
+                        </td>
+                        {plsResults.convergent_validity_redundancy?.some((r: any) => r.bootstrap) && (
+                          <>
+                            <td>{b ? fmt(b.mean) : '—'}</td>
+                            <td>{b ? fmt(b.se) : '—'}</td>
+                            <td>{b ? fmt(b.t_stat) : '—'}</td>
+                            <td className={b && b.p_value < 0.05 ? 'cell-sig' : ''}>
+                              {b ? fmtP(b.p_value) : '—'}
+                            </td>
+                            <td>
+                              {b && b.ci_low !== undefined ? `[${fmt(b.ci_low)}, ${fmt(b.ci_high)}]` : '—'}
+                            </td>
+                          </>
+                        )}
+                        <td>{fmt(row.r_squared)}</td>
+                        <td>&ge; 0.70</td>
+                        <td>
+                          <span style={{
+                            padding: '3px 10px',
+                            borderRadius: '6px',
+                            fontSize: '11px',
+                            fontWeight: 600,
+                            backgroundColor: isSupported ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.15)',
+                            color: isSupported ? '#15803d' : '#b91c1c',
+                            border: `1px solid ${isSupported ? 'rgba(34, 197, 94, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`
+                          }}>
+                            {row.result || (isSupported ? 'Supported (>= 0.70)' : 'Not supported (< 0.70)')}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              <div style={{
+                padding: '12px 16px',
+                borderRadius: '8px',
+                backgroundColor: 'var(--color-bg-base)',
+                border: '1px solid var(--color-border-subtle)',
+                fontSize: '12px',
+                lineHeight: '1.5',
+                color: 'var(--color-text-secondary)'
+              }}>
+                <div style={{ fontWeight: 600, marginBottom: '4px', color: 'var(--color-text-primary)' }}>
+                  Assessment Guide (Hair et al., 2022)
+                </div>
+                <div>
+                  Hair et al. (2022): path coefficient of at least 0.70 (R² of at least 0.50). If not met, consider adding indicators that cover the domain of the construct.
+                </div>
+              </div>
+            </div>
+          ) : currentTabId === 'construct_scores' ? (
+            <table className="scientific-table">
+              <thead>
+                <tr>
+                  <th>Observation #</th>
+                  {resultConstructs.map(c => (
+                    <th key={c}>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                        <span>{getConstructName(c)}</span>
+                        {isInteractionConstruct(c) && (
+                          <span
+                            className="interaction-badge"
+                            style={{
+                              fontSize: '9px',
+                              fontWeight: 600,
+                              padding: '1px 4px',
+                              borderRadius: '3px',
+                              background: 'rgba(236, 72, 153, 0.12)',
+                              color: '#db2777',
+                              textTransform: 'uppercase',
+                            }}
+                          >
+                            interaction
+                          </span>
+                        )}
+                      </div>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {Array.from({ length: Math.min(forExport ? Infinity : 25, Math.max(0, ...Object.values(plsResults.construct_scores || {}).map((scores: any) => scores?.length || 0))) }).map((_, rIdx) => (
+                  <tr key={rIdx}>
+                    <td><strong>Case #{rIdx + 1}</strong></td>
+                    {resultConstructs.map(c => {
+                      const val = plsResults.construct_scores?.[c]?.[rIdx];
+                      return <td key={c}>{fmt(val)}</td>;
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : ['bootstrap_paths', 'bootstrap_significance', 'bootstrap_loadings'].includes(currentTabId) ? (
+            <BootstrapInference results={plsResults} section={currentTabId === 'bootstrap_loadings' ? 'loadings' : 'paths'} constructName={getConstructName} indicatorName={getIndicatorName} />
+          ) : currentTabId === 'run_details' ? (
+            <RunDetails results={plsResults} />
+          ) : currentTabId === 'model_fit' ? (
+            <ModelFitResults results={plsResults} />
+          ) : null}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="app-body" style={{ width: '100%', height: '100%', overflow: 'hidden' }}>
@@ -2793,8 +3180,20 @@ const ModelEditor = () => {
         </div>
       )}
 
+      {currentView === 'results' && (
+        <button
+          className="subheader__icon-btn"
+          type="button"
+          onClick={handleOpenSnapshotModal}
+          aria-label="Save snapshot"
+          title="Save snapshot"
+        >
+          <Save size={15} aria-hidden="true" />
+        </button>
+      )}
+
       {/* Inline Model | Results Switcher */}
-      <div className="subheader__switcher">
+      <div className="subheader__switcher subheader__switcher--view">
         <button
           type="button"
           className={`subheader__switcher-btn ${currentView === 'model' ? 'active' : ''}`}
@@ -2836,7 +3235,8 @@ const ModelEditor = () => {
         </button>
         {isCalcMenuOpen && (
           <CalculationMenu
-            dataGroupsCount={activeDataset?.dataGroups?.length ?? 0}
+            cbsem={isCbsem}
+            family={family}
             onSelect={(id) => {
               setIsCalcMenuOpen(false);
               if (id === 'pls' || id === 'consistent_pls') {
@@ -2865,7 +3265,13 @@ const ModelEditor = () => {
   <div id="view-model" className="view-panel" style={{ display: currentView === 'model' ? 'flex' : 'none' }}>
     <div className="app-body">
       {/* ─── Variable Sidebar (Left) ─── */}
-      <aside className="var-sidebar" id="var-sidebar">
+      <aside className="var-sidebar" id="var-sidebar" onKeyDown={event => {
+        if (isDatasetMenuOpen && event.key === 'Escape') {
+          event.stopPropagation();
+          setIsDatasetMenuOpen(false);
+          datasetButtonRef.current?.focus();
+        }
+      }}>
         {activeDataset ? (
           <div className="var-sidebar__header">
             {isVarSearchOpen ? (
@@ -2882,57 +3288,41 @@ const ModelEditor = () => {
                       setVariableFilter('');
                     }
                   }}
-                  onBlur={() => {
-                    if (!variableFilter) setIsVarSearchOpen(false);
+                  onBlur={event => {
+                    if (!variableFilter && !event.relatedTarget?.matches('[data-search-action]')) setIsVarSearchOpen(false);
                   }}
                   placeholder="Filter variables…"
                 />
-                {variableFilter && (
-                  <button
-                    className="inline-search-clear"
-                    type="button"
-                    aria-label="Clear variable search"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => setVariableFilter('')}
-                  >
-                    ×
-                  </button>
-                )}
               </div>
             ) : (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0, flex: 1 }}>
-                <span className="var-sidebar__header-label" title={activeDataset.filename}>
-                  {activeDataset.filename}
-                </span>
-                <button
-                  ref={datasetButtonRef}
-                  className={`icon-btn icon-btn--sm var-sidebar__dataset-switch ${isDatasetMenuOpen ? 'active' : ''}`}
-                  title="Change Dataset"
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setIsDatasetMenuOpen((prev) => !prev);
-                  }}
-                >
-                  <span className="material-symbols-outlined">swap_horiz</span>
-                </button>
-              </div>
+              <button
+                ref={datasetButtonRef}
+                className="workbench-picker__trigger"
+                title={activeDataset.filename}
+                type="button"
+                aria-expanded={isDatasetMenuOpen}
+                aria-haspopup="menu"
+                aria-label={`Select dataset, current dataset ${activeDataset.filename}`}
+                onClick={() => setIsDatasetMenuOpen(prev => !prev)}
+              >
+                <span>{activeDataset.filename}</span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9" /></svg>
+              </button>
             )}
             <div className="var-sidebar__header-actions">
-              <button
+              <SearchAction
                 className={`icon-btn icon-btn--sm ${isVarSearchOpen ? 'active' : ''}`}
-                title="Filter variables"
-                type="button"
+                active={isVarSearchOpen}
+                label="Filter variables"
                 onClick={() => {
+                  setIsDatasetMenuOpen(false);
                   setIsVarSearchOpen((open) => !open);
                   if (isVarSearchOpen) setVariableFilter('');
                 }}
-              >
-                <span className="material-symbols-outlined">search</span>
-              </button>
+              />
               <button
                 className="icon-btn icon-btn--sm"
-                title={areCategoriesCollapsed ? 'Expand categories' : 'Collapse categories'}
+                title={areCategoriesCollapsed ? 'Expand all' : 'Collapse all'}
                 type="button"
                 onClick={() => setAreCategoriesCollapsed((current) => !current)}
               >
@@ -2940,12 +3330,6 @@ const ModelEditor = () => {
                   {areCategoriesCollapsed ? 'unfold_more' : 'unfold_less'}
                 </span>
               </button>
-              <span
-                className="sidebar-item__badge"
-                title={`${activeDataset.variables.filter((v) => v?.selected).length} variables`}
-              >
-                {activeDataset.variables.filter((v) => v?.selected).length}
-              </span>
             </div>
           </div>
         ) : null}
@@ -2954,46 +3338,36 @@ const ModelEditor = () => {
         {isDatasetMenuOpen && activeDataset && (
           <div
             ref={datasetDropdownRef}
-            className="canvas-dataset-dropdown animate-scale-in"
-            style={{
-              position: 'absolute',
-              top: '42px',
-              left: '8px',
-              right: '8px',
-              width: 'calc(100% - 16px)',
-              maxWidth: 'none',
-              zIndex: 99999,
-              boxShadow: '0 8px 24px rgba(0,0,0,0.25), 0 2px 6px rgba(0,0,0,0.1)'
-            }}
-            onClick={(e) => e.stopPropagation()}
+            className="canvas-dataset-dropdown workbench-picker"
+            role="menu"
+            aria-label="Switch dataset"
           >
-            <div className="canvas-dataset-dropdown__header">Switch Dataset</div>
+            <div className="canvas-dataset-dropdown__header">Switch dataset</div>
             <div className="canvas-dataset-dropdown__list">
               {studyDatasets.map((ds) => {
-                const isCurrent = ds.id === activeDataset.id || ds.filename === activeDataset.filename;
+                const isCurrent = ds.id && activeDataset.id ? ds.id === activeDataset.id : ds.filename === activeDataset.filename;
                 return (
-                  <div
+                  <button
                     key={ds.id || ds.filename}
-                    className={`canvas-dataset-dropdown__item ${isCurrent ? 'selected' : ''}`}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={isCurrent}
+                    className={`canvas-dataset-dropdown__item workbench-picker__item ${isCurrent ? 'selected' : ''}`}
                     onClick={() => {
                       handleSelectDataset(ds);
                       setIsDatasetMenuOpen(false);
                     }}
                   >
-                    <span className="material-symbols-outlined" style={{ fontSize: '16px', color: isCurrent ? 'var(--color-primary)' : 'inherit' }}>
-                      {isCurrent ? 'check_circle' : 'dataset'}
-                    </span>
-                    <div className="canvas-dataset-dropdown__item-info">
-                      <span className="canvas-dataset-dropdown__item-name">{ds.filename}</span>
-                      <span className="canvas-dataset-dropdown__item-meta">{ds.rows?.length || 0} rows • {ds.variables?.length || 0} vars</span>
-                    </div>
-                  </div>
+                    <span className="canvas-dataset-dropdown__item-name">{ds.filename}</span>
+                    {isCurrent && <span className="material-symbols-outlined workbench-picker__check" aria-hidden="true">check</span>}
+                  </button>
                 );
               })}
             </div>
             <div className="canvas-dataset-dropdown__footer">
               <button
                 type="button"
+                role="menuitem"
                 className="canvas-dataset-dropdown__add-btn"
                 onClick={() => {
                   setIsDatasetMenuOpen(false);
@@ -3001,7 +3375,7 @@ const ModelEditor = () => {
                 }}
               >
                 <span className="material-symbols-outlined" style={{ fontSize: '16px' }}>add</span>
-                <span>Import New Dataset…</span>
+                <span>Import new dataset…</span>
               </button>
             </div>
           </div>
@@ -3060,7 +3434,7 @@ const ModelEditor = () => {
                 <span className="sidebar-item__badge">{studyDatasets.length}</span>
               </div>
             </div>
-            
+
             <div className="dataset-picker-content">
               <div className="dataset-picker-intro">
                 Select a dataset for this model to populate indicators:
@@ -3112,8 +3486,8 @@ const ModelEditor = () => {
             </div>
           </div>
         )}
-        <input 
-          type="file" 
+        <input
+          type="file"
           accept=".csv,.txt,.xlsx,.xls,.sav"
           ref={fileInputRef}
           onChange={handleFileUpload}
@@ -3129,10 +3503,10 @@ const ModelEditor = () => {
         onDrop={handleCanvasDrop}
       >
         {/* Toolbar Pill */}
-        <div className="canvas-toolbar">
+        <div className="canvas-toolbar" role="toolbar" aria-label="Model canvas tools">
           {/* Group 1: Select, Connect, Erase, Auto-Align */}
           <div className="tb-btn active" id="btn-select" title="Select (V)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}><path d="M3 3l7.07 16.97 2.51-7.39 7.39-2.51L3 3z" /><path d="M13 13l6 6" /></svg></div>
-          <div className="tb-btn" id="btn-connect" title="Connect (P) - Connect constructs or drag to the middle of a path for moderation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}><line x1={5} y1={12} x2={19} y2={12} /><polyline points="12 5 19 12 12 19" /></svg></div>
+          <div className="tb-btn" id="btn-connect" title={isRegression ? "Connect a predictor to the outcome (P)" : isCbsem || family === "GSCA" ? "Connect a predictor to an outcome (P)" : "Connect (P) - Connect constructs or drag to the middle of a path for moderation"}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}><line x1={5} y1={12} x2={19} y2={12} /><polyline points="12 5 19 12 12 19" /></svg></div>
           <div className="tb-btn" title="Erase Element (E)" id="btn-erase">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} style={{ width: 16, height: 16 }}>
               <line x1={18} y1={6} x2={6} y2={18} strokeLinecap="round" strokeLinejoin="round" />
@@ -3147,14 +3521,14 @@ const ModelEditor = () => {
               <line x1={17} y1={7} x2={17} y2={14} />
             </svg>
           </div>
-          
+
           <div className="tb-divider" />
 
           {/* Group 2: Latent, Moderation, Quadratic, Gaussian, Text */}
           <div
             className="tb-btn"
             id="btn-add-latent"
-            title="Latent variable (O)"
+            title={isCbsem ? "Add a common factor (O)" : isRegression ? "Add a variable (O), then drop a dataset column on it" : isStructured ? "Add a component (O)" : "Latent variable (O)"}
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
               <circle cx={12} cy={12} r={8} />
@@ -3163,15 +3537,29 @@ const ModelEditor = () => {
             </svg>
           </div>
           <div className="tb-btn" title="Moderation Effect (M)" style={{ display: 'none' }}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}><circle cx={12} cy={12} r={10} /><line x1={12} y1={8} x2={12} y2={16} /><line x1={8} y1={12} x2={16} y2={12} /></svg></div>
-          <div className="tb-btn" title="Quadratic Effect (Q)"><span className="tb-btn--text">x²</span></div>
-          <div className="tb-btn" title="Gaussian Copula">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-              <circle cx={12} cy={12} r={8} />
-              <text x={12} y={15} textAnchor="middle" fill="currentColor" stroke="none" fontSize="8" fontWeight="bold" fontFamily="system-ui, -apple-system, sans-serif">GC</text>
+          {(family === "PLS-SEM" || family === "Path Analysis" || family === "GSCA") && <div className="tb-btn" title="Quadratic Effect (Q)"><span className="tb-btn--text">x²</span></div>}
+          {!isCbsem && <div className="tb-btn" title="Gaussian Copula — select a predictor path">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" aria-hidden="true">
+              <path d="M3 18h18M4 15c4 0 4-8 8-8s4 8 8 8" />
             </svg>
-          </div>
+          </div>}
+          {isRegression && <button type="button" className="tb-btn" id="btn-regression-intercept" aria-label="Include intercept" aria-pressed="true" title="Toggle the regression intercept">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" aria-hidden="true"><path d="M5 12h14M12 5v14" /><circle cx="12" cy="12" r="8.5" /></svg>
+          </button>}
+          {family === 'Path Analysis' && <button type="button" className="tb-btn" aria-label="Path model templates" title="Build a moderation or mediation model on an empty canvas"
+            onClick={() => {
+              if (getModelCanvasState()?.nodes?.length) { setSaveToast('Path templates require an empty model canvas.'); return; }
+              if (!activeDataset?.variables?.length) { setSaveToast('Select a dataset before using a path template.'); return; }
+              setShowPathTemplate(true);
+            }}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="9" width="5" height="5" rx="1" /><rect x="16" y="3" width="5" height="5" rx="1" /><rect x="16" y="16" width="5" height="5" rx="1" /><path d="M8 11.5h4.5V5.5H16m-3.5 6v7H16" /></svg></button>}
+          {family === 'Path Analysis' && <button type="button" className="tb-btn" id="btn-path-control" aria-label="Toggle control variable" title="Select a component, then toggle its control role">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" aria-hidden="true"><path d="M4 7h7m4 0h5M4 16h3m4 0h9" /><circle cx="13" cy="7" r="2" /><circle cx="9" cy="16" r="2" /></svg>
+          </button>}
+          {isCbsem && <button type="button" className="tb-btn" id="btn-cbsem-covariance" aria-label="Add or remove covariance" title="Covariance — drag between two exogenous factors">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 12h16M8 8l-4 4 4 4m8-8 4 4-4 4" /></svg>
+          </button>}
           <div className="tb-btn" id="btn-add-text-note" title="Text Note (T)" data-action="add-text-note"><span className="tb-btn--text">T</span></div>
-          
+
           <div className="tb-divider" />
           <button className="tb-btn" type="button" title="Undo (Cmd+Z / Ctrl+Z)" id="btn-undo">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} style={{width: 16, height: 16}}><path strokeLinecap="round" strokeLinejoin="round" d="M3 7v6h6" /><path strokeLinecap="round" strokeLinejoin="round" d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" /></svg>
@@ -3180,824 +3568,15 @@ const ModelEditor = () => {
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} style={{width: 16, height: 16}}><path strokeLinecap="round" strokeLinejoin="round" d="M21 7v6h-6" /><path strokeLinecap="round" strokeLinejoin="round" d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13" /></svg>
           </button>
 
-          <div className="tb-divider" id="formatting-divider" style={{display: 'none'}} />
-          <div id="node-formatting-tools" style={{display: 'none', gap: '4px'}}>
-          {/* Construct Indicator Alignment (Latent & Indicator variables) */}
-          <div className="tb-dropdown-container" id="container-align">
-            <button
-              className={`tb-dropdown-btn ${openDropdown === 'align' ? 'active' : ''}`}
-              type="button"
-              title="Alignment"
-              id="btn-align"
-              onClick={(e) => { e.stopPropagation(); setOpenDropdown(prev => prev === 'align' ? null : 'align'); }}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}><line x1={21} y1={6} x2={3} y2={6} /><line x1={15} y1={12} x2={3} y2={12} /><line x1={17} y1={18} x2={3} y2={18} /></svg>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}><polyline points="6 9 12 15 18 9" /></svg>
-            </button>
-            <div
-              className={`tb-dropdown-menu ${openDropdown === 'align' ? 'show' : ''}`}
-              id="menu-align"
-              style={{ display: openDropdown === 'align' ? 'flex' : 'none' }}
-              onClick={() => setOpenDropdown(null)}
-            >
-              <div className="tb-dropdown-item" data-action="align-top"><span className="material-symbols-outlined">align_vertical_top</span> Align Top</div>
-              <div className="tb-dropdown-item" data-action="align-bottom"><span className="material-symbols-outlined">align_vertical_bottom</span> Align Bottom</div>
-              <div className="tb-dropdown-item" data-action="align-left"><span className="material-symbols-outlined">align_horizontal_left</span> Align Left</div>
-              <div className="tb-dropdown-item" data-action="align-right"><span className="material-symbols-outlined">align_horizontal_right</span> Align Right</div>
-            </div>
-          </div>
-
-          {/* Textbox Text Alignment (Left, Center, Right, Justify & Top, Middle, Bottom) */}
-          <div className="tb-dropdown-container" id="container-textbox-align" style={{ display: 'none' }}>
-            <button
-              className={`tb-dropdown-btn ${openDropdown === 'textbox-align' ? 'active' : ''}`}
-              type="button"
-              title="Text Alignment"
-              id="btn-textbox-align"
-              onClick={(e) => { e.stopPropagation(); setOpenDropdown(prev => prev === 'textbox-align' ? null : 'textbox-align'); }}
-            >
-              <span className="material-symbols-outlined" style={{ fontSize: 16 }}>
-                {textboxAlign === 'left' ? 'format_align_left' : (textboxAlign === 'right' ? 'format_align_right' : (textboxAlign === 'justify' ? 'format_align_justify' : 'format_align_center'))}
-              </span>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} style={{ width: 14, height: 14 }}><polyline points="6 9 12 15 18 9" /></svg>
-            </button>
-            <div
-              className={`tb-dropdown-menu ${openDropdown === 'textbox-align' ? 'show' : ''}`}
-              id="menu-textbox-align"
-              style={{ width: '180px', padding: '10px 12px', display: openDropdown === 'textbox-align' ? 'flex' : 'none', flexDirection: 'column' }}
-            >
-              <div style={{ fontSize: '10px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--color-text-hint)', marginBottom: '6px' }}>
-                Horizontal Alignment
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '4px', marginBottom: '10px' }}>
-                {[
-                  { id: 'left', icon: 'format_align_left', label: 'Left' },
-                  { id: 'center', icon: 'format_align_center', label: 'Center' },
-                  { id: 'right', icon: 'format_align_right', label: 'Right' },
-                  { id: 'justify', icon: 'format_align_justify', label: 'Justify' },
-                ].map(opt => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    data-textbox-action={`align-${opt.id}`}
-                    title={opt.label}
-                    onClick={() => {
-                      setTextboxAlign(opt.id as any);
-                      document.dispatchEvent(new CustomEvent('textbox-align-change', { detail: { align: opt.id } }));
-                    }}
-                    style={{
-                      height: '28px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      border: textboxAlign === opt.id ? '1px solid var(--color-accent)' : '1px solid var(--color-border-subtle, #e2e8f0)',
-                      background: textboxAlign === opt.id ? 'var(--color-accent-subtle)' : 'transparent',
-                      color: textboxAlign === opt.id ? 'var(--color-accent)' : 'var(--color-text-secondary)',
-                      borderRadius: '4px',
-                      cursor: 'pointer',
-                      transition: 'all 0.15s ease'
-                    }}
-                  >
-                    <span className="material-symbols-outlined" style={{ fontSize: '17px' }}>{opt.icon}</span>
-                  </button>
-                ))}
-              </div>
-
-              <div style={{ fontSize: '10px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--color-text-hint)', marginBottom: '6px' }}>
-                Vertical Alignment
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '4px' }}>
-                {[
-                  { id: 'top', icon: 'vertical_align_top', label: 'Top' },
-                  { id: 'middle', icon: 'vertical_align_center', label: 'Center' },
-                  { id: 'bottom', icon: 'vertical_align_bottom', label: 'Bottom' },
-                ].map(opt => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    data-textbox-action={`valign-${opt.id}`}
-                    title={opt.label}
-                    onClick={() => {
-                      setTextboxValign(opt.id as any);
-                      document.dispatchEvent(new CustomEvent('textbox-valign-change', { detail: { valign: opt.id } }));
-                    }}
-                    style={{
-                      height: '28px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      border: textboxValign === opt.id ? '1px solid var(--color-accent)' : '1px solid var(--color-border-subtle, #e2e8f0)',
-                      background: textboxValign === opt.id ? 'var(--color-accent-subtle)' : 'transparent',
-                      color: textboxValign === opt.id ? 'var(--color-accent)' : 'var(--color-text-secondary)',
-                      borderRadius: '4px',
-                      cursor: 'pointer',
-                      transition: 'all 0.15s ease'
-                    }}
-                  >
-                    <span className="material-symbols-outlined" style={{ fontSize: '17px' }}>{opt.icon}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="tb-dropdown-container" id="container-style">
-            <button
-              className={`tb-dropdown-btn ${openDropdown === 'style' ? 'active' : ''}`}
-              type="button"
-              title="Style"
-              id="btn-style"
-              onClick={(e) => { e.stopPropagation(); setOpenDropdown(prev => prev === 'style' ? null : 'style'); }}
-            >
-              <div className="tb-shape-preview" />
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}><polyline points="6 9 12 15 18 9" /></svg>
-            </button>
-            <div
-              className={`tb-dropdown-menu ${openDropdown === 'style' ? 'show' : ''}`}
-              id="menu-style"
-              style={{ display: openDropdown === 'style' ? 'flex' : 'none' }}
-              onClick={() => setOpenDropdown(null)}
-            >
-              {[
-                { id: 'circle', action: 'shape-circle', icon: 'radio_button_unchecked', label: 'Circle' },
-                { id: 'rect', action: 'shape-rect', icon: 'crop_square', label: 'Rectangle' },
-                { id: 'rounded', action: 'shape-rounded', icon: 'rectangle', label: 'Rounded Rect' },
-                { id: 'hexagon', action: 'shape-hex', icon: 'hexagon', label: 'Hexagon' },
-                { id: 'octagon', action: 'shape-oct', icon: 'stop_circle', label: 'Octagon' },
-              ].map(opt => (
-                <div
-                  key={opt.id}
-                  className={`tb-dropdown-item ${activeNodeShape === opt.id ? 'active-edge-option' : ''}`}
-                  data-action={opt.action}
-                  onClick={() => {
-                    setActiveNodeShape(opt.id);
-                    document.dispatchEvent(new CustomEvent('node-shape-change', { detail: { shape: opt.id } }));
-                  }}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '6px 8px',
-                    height: '32px',
-                    borderRadius: '6px',
-                    marginBottom: '2px',
-                    background: activeNodeShape === opt.id ? 'var(--color-accent-subtle)' : 'transparent',
-                    border: activeNodeShape === opt.id ? '1px solid var(--color-accent)' : '1px solid transparent',
-                    color: activeNodeShape === opt.id ? 'var(--color-accent)' : 'var(--color-text-primary)',
-                    cursor: 'pointer'
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span className="material-symbols-outlined" style={{ fontSize: '16px' }}>{opt.icon}</span>
-                    <span style={{ fontSize: '11px', fontWeight: 500 }}>{opt.label}</span>
-                  </div>
-                  {activeNodeShape === opt.id && (
-                    <span className="material-symbols-outlined" style={{ fontSize: '16px', color: 'var(--color-accent)' }}>check</span>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
-          <div className="tb-dropdown-container" id="container-colors">
-            <button
-              className={`tb-dropdown-btn ${openDropdown === 'colors' ? 'active' : ''}`}
-              type="button"
-              title="Color &amp; Stroke Styling"
-              id="btn-colors"
-              onClick={(e) => { e.stopPropagation(); setOpenDropdown(prev => prev === 'colors' ? null : 'colors'); }}
-            >
-              <span className="material-symbols-outlined" style={{ fontSize: '16px' }}>palette</span>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} style={{width: 14, height: 14}}><polyline points="6 9 12 15 18 9" /></svg>
-            </button>
-            <div
-              className={`tb-dropdown-menu ${openDropdown === 'colors' ? 'show' : ''}`}
-              id="menu-colors"
-              style={{ width: '202px', boxSizing: 'border-box', padding: '10px 12px', display: openDropdown === 'colors' ? 'flex' : 'none', flexDirection: 'column' }}
-            >
-              <div style={{marginBottom: '10px'}}>
-                <div style={{fontSize: '10px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--color-text-hint)', marginBottom: '6px'}}>Fill Color</div>
-                <div style={{display: 'flex', gap: '6px', flexWrap: 'nowrap', alignItems: 'center'}}>
-                  {[...fixedFills, ...recentFills.filter(c => !isDefaultColor(c))].map((color, i) => (
-                    <button
-                      key={'fill'+i}
-                      type="button"
-                      style={{
-                        width: '20px',
-                        height: '20px',
-                        flexShrink: 0,
-                        borderRadius: '50%',
-                        background: color === 'transparent' ? 'url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVQIW2NkYGD4z8DAwMgAI0AMDA4YAQc0D+oAAAAASUVORK5CYII=)' : color,
-                        border: activeFill?.toLowerCase() === color.toLowerCase() ? '2px solid var(--color-accent)' : '1px solid rgba(0,0,0,0.12)',
-                        boxShadow: activeFill?.toLowerCase() === color.toLowerCase() ? '0 0 0 2px var(--color-accent-subtle)' : 'none',
-                        cursor: 'pointer'
-                      }}
-                      onClick={() => handleFillColorSelect(color)}
-                      title={color}
-                    />
-                  ))}
-                  <button type="button" style={{width: '20px', height: '20px', flexShrink: 0, borderRadius: '50%', background: 'transparent', border: '1px dashed var(--color-border-subtle, #cbd5e1)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--color-text-secondary)', position: 'relative', cursor: 'pointer'}} title="Custom Color">
-                    <span style={{fontSize: '12px', lineHeight: 1}}>+</span>
-                    <input
-                      type="color"
-                      id="picker-fill"
-                      title="Fill Color"
-                      defaultValue="#f8fafc"
-                      style={{position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', opacity: 0, cursor: 'pointer'}} 
-                      onInput={(e: any) => handleFillColorSelect(e.target.value)}
-                      onChange={(e: any) => handleFillColorSelect(e.target.value)}
-                    />
-                  </button>
-                </div>
-              </div>
-
-              <div className="tb-divider" style={{width: '100%', height: '1px', margin: '4px 0 8px', opacity: 0.2}}></div>
-
-              <div style={{marginBottom: '10px'}}>
-                <div style={{fontSize: '10px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--color-text-hint)', marginBottom: '6px'}}>Border Color</div>
-                <div style={{display: 'flex', gap: '6px', flexWrap: 'nowrap', alignItems: 'center'}}>
-                  {[...fixedBorders, ...recentBorders.filter(c => !isDefaultColor(c))].map((color, i) => (
-                    <button
-                      key={'border'+i}
-                      type="button"
-                      style={{
-                        width: '20px',
-                        height: '20px',
-                        flexShrink: 0,
-                        borderRadius: '50%',
-                        background: color === 'transparent' ? 'url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVQIW2NkYGD4z8DAwMgAI0AMDA4YAQc0D+oAAAAASUVORK5CYII=)' : color,
-                        border: activeBorder?.toLowerCase() === color.toLowerCase() ? '2px solid var(--color-accent)' : '1px solid rgba(0,0,0,0.12)',
-                        boxShadow: activeBorder?.toLowerCase() === color.toLowerCase() ? '0 0 0 2px var(--color-accent-subtle)' : 'none',
-                        cursor: 'pointer'
-                      }}
-                      onClick={() => handleBorderColorSelect(color)}
-                      title={color}
-                    />
-                  ))}
-                  <button type="button" style={{width: '20px', height: '20px', flexShrink: 0, borderRadius: '50%', background: 'transparent', border: '1px dashed var(--color-border-subtle, #cbd5e1)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--color-text-secondary)', position: 'relative', cursor: 'pointer'}} title="Custom Color">
-                    <span style={{fontSize: '12px', lineHeight: 1}}>+</span>
-                    <input
-                      type="color"
-                      id="picker-border"
-                      title="Border Color"
-                      defaultValue="#cbd5e1"
-                      style={{position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', opacity: 0, cursor: 'pointer'}}
-                      onInput={(e: any) => handleBorderColorSelect(e.target.value)}
-                      onChange={(e: any) => handleBorderColorSelect(e.target.value)}
-                    />
-                  </button>
-                </div>
-              </div>
-
-              <div className="tb-divider" style={{width: '100%', height: '1px', margin: '4px 0 8px', opacity: 0.2}}></div>
-
-              <div style={{marginBottom: '4px'}}>
-                <div style={{fontSize: '10px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--color-text-hint)', marginBottom: '5px'}}>Border Weight</div>
-                <div style={{display: 'inline-flex', alignItems: 'center', background: 'var(--color-bg-base)', borderRadius: '6px', border: '1px solid var(--color-border-subtle, #e2e8f0)', padding: '2px', height: '24px', boxSizing: 'border-box'}}>
-                  <button
-                    type="button"
-                    style={{width: '20px', height: '20px', minWidth: '20px', border: 'none', background: 'transparent', cursor: 'pointer', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--color-text-secondary)', fontSize: '13px', padding: 0}}
-                    onClick={() => {
-                      const newW = Math.max(0, Number((activeBorderWeight - 0.5).toFixed(1)));
-                      setActiveBorderWeight(newW);
-                      document.dispatchEvent(new CustomEvent('border-weight-change', { detail: { weight: newW } }));
-                    }}
-                    title="Decrease border weight"
-                  >−</button>
-                  <input
-                    key={activeBorderWeight}
-                    type="text"
-                    defaultValue={`${activeBorderWeight}px`}
-                    style={{width: '38px', minWidth: '38px', maxWidth: '38px', height: '20px', padding: 0, margin: '0 2px', textAlign: 'center', border: 'none', background: 'transparent', outline: 'none', fontFamily: 'var(--font-mono)', fontSize: '11px', fontWeight: 600, color: 'var(--color-text-primary)', boxSizing: 'border-box'}}
-                    onBlur={(event) => {
-                      const raw = event.currentTarget.value.replace(/px/g, '').trim();
-                      const val = Number(raw);
-                      if (!raw || !Number.isFinite(val) || val < 0 || val > 20) {
-                        event.currentTarget.value = `${activeBorderWeight}px`;
-                        return;
-                      }
-                      const finalVal = Number(val.toFixed(1));
-                      setActiveBorderWeight(finalVal);
-                      document.dispatchEvent(new CustomEvent('border-weight-change', { detail: { weight: finalVal } }));
-                      event.currentTarget.value = `${finalVal}px`;
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter') event.currentTarget.blur();
-                      if (event.key === 'Escape') {
-                        event.currentTarget.value = `${activeBorderWeight}px`;
-                        event.currentTarget.blur();
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    style={{width: '20px', height: '20px', minWidth: '20px', border: 'none', background: 'transparent', cursor: 'pointer', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--color-text-secondary)', fontSize: '13px', padding: 0}}
-                    onClick={() => {
-                      const newW = Math.min(20, Number((activeBorderWeight + 0.5).toFixed(1)));
-                      setActiveBorderWeight(newW);
-                      document.dispatchEvent(new CustomEvent('border-weight-change', { detail: { weight: newW } }));
-                    }}
-                    title="Increase border weight"
-                  >+</button>
-                </div>
-              </div>
-            </div>
-          </div>
-          
-          <div className="tb-dropdown-container" id="container-text">
-            <button
-              className={`tb-dropdown-btn ${openDropdown === 'text' ? 'active' : ''}`}
-              type="button"
-              title="Typography Settings"
-              id="btn-text"
-              onClick={(e) => { e.stopPropagation(); setOpenDropdown(prev => prev === 'text' ? null : 'text'); }}
-            >
-              <span style={{fontWeight: 600, fontSize: '13px', color: 'var(--color-text-primary)'}}>Aa</span>
-              <span className="tb-font-size-label" style={{fontFamily: 'var(--font-mono)', fontSize: '10px', color: 'var(--color-text-hint)', marginLeft: '2px'}}>14</span>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} style={{width: 14, height: 14, marginLeft: '2px'}}><polyline points="6 9 12 15 18 9" /></svg>
-            </button>
-            <div
-              className={`tb-dropdown-menu ${openDropdown === 'text' ? 'show' : ''}`}
-              id="menu-text"
-              style={{ width: '236px', padding: '10px 12px', display: openDropdown === 'text' ? 'flex' : 'none', flexDirection: 'column' }}
-            >
-              <div style={{marginBottom: '10px'}}>
-                <div style={{fontSize: '10px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--color-text-hint)', marginBottom: '5px'}}>Font Family</div>
-                <select
-                  id="input-font-family"
-                  style={{
-                    width: '100%',
-                    background: 'var(--color-bg-base)',
-                    border: '1px solid var(--color-border-subtle, #e2e8f0)',
-                    borderRadius: '6px',
-                    padding: '4px 6px',
-                    fontSize: '11px',
-                    color: 'var(--color-text-primary)',
-                    outline: 'none',
-                    cursor: 'pointer'
-                  }}
-                >
-                  <option value="Inter">Inter (Sans-Serif)</option>
-                  <option value="JetBrains Mono">JetBrains Mono</option>
-                  <option value="Roboto">Roboto</option>
-                  <option value="system-ui">System Default</option>
-                </select>
-              </div>
-
-              <div className="tb-divider" style={{width: '100%', height: '1px', margin: '4px 0 8px', opacity: 0.2}}></div>
-              
-              <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', marginBottom: '10px'}}>
-                <div>
-                  <div style={{fontSize: '10px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--color-text-hint)', marginBottom: '5px'}}>Size</div>
-                  <div className="tb-font-size" style={{background: 'var(--color-bg-base)', borderRadius: '6px', border: '1px solid var(--color-border-subtle, #e2e8f0)', padding: '2px', display: 'flex', alignItems: 'center', height: '24px', boxSizing: 'border-box'}}>
-                    <button className="tb-font-btn" data-action="font-dec" style={{width: '20px', height: '20px', minWidth: '20px', border: 'none', background: 'transparent', cursor: 'pointer', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--color-text-secondary)', fontSize: '13px', padding: 0}}>−</button>
-                    <input
-                      type="text"
-                      className="tb-font-input tb-font-size-label"
-                      id="input-font-size"
-                      defaultValue="14px"
-                      style={{width: '38px', minWidth: '38px', maxWidth: '38px', height: '20px', padding: 0, margin: '0 2px', textAlign: 'center', border: 'none', background: 'transparent', outline: 'none', fontFamily: 'var(--font-mono)', fontSize: '11px', fontWeight: 600, color: 'var(--color-text-primary)', boxSizing: 'border-box'}}
-                      onBlur={(e) => {
-                        const raw = e.currentTarget.value.replace(/px/g, '').trim();
-                        const val = parseInt(raw);
-                        if (!isNaN(val) && val >= 6 && val <= 72) {
-                          e.currentTarget.value = `${val}px`;
-                          const evt = new CustomEvent('change');
-                          e.currentTarget.dispatchEvent(evt);
-                        } else {
-                          e.currentTarget.value = '14px';
-                        }
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-                      }}
-                    />
-                    <button className="tb-font-btn" data-action="font-inc" style={{width: '20px', height: '20px', minWidth: '20px', border: 'none', background: 'transparent', cursor: 'pointer', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--color-text-secondary)', fontSize: '13px', padding: 0}}>+</button>
-                  </div>
-                </div>
-                <div>
-                  <div style={{fontSize: '10px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--color-text-hint)', marginBottom: '5px'}}>Style</div>
-                  <div style={{display: 'flex', background: 'var(--color-bg-base)', borderRadius: '6px', border: '1px solid var(--color-border-subtle, #e2e8f0)', padding: '2px', gap: '2px'}}>
-                    <button className="tb-font-btn" data-action="text-bold" style={{width: '22px', height: '20px', border: 'none', background: 'transparent', cursor: 'pointer', fontWeight: 700, fontSize: '11px', borderRadius: '4px'}} title="Bold">B</button>
-                    <button className="tb-font-btn" data-action="text-italic" style={{width: '22px', height: '20px', border: 'none', background: 'transparent', cursor: 'pointer', fontStyle: 'italic', fontSize: '11px', borderRadius: '4px'}} title="Italic">I</button>
-                    <button className="tb-font-btn" data-action="text-underline" style={{width: '22px', height: '20px', border: 'none', background: 'transparent', cursor: 'pointer', textDecoration: 'underline', fontSize: '11px', borderRadius: '4px'}} title="Underline">U</button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="tb-divider" style={{width: '100%', height: '1px', margin: '4px 0 8px', opacity: 0.2}}></div>
-
-              <div style={{marginBottom: '8px'}}>
-                <div style={{fontSize: '10px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--color-text-hint)', marginBottom: '6px'}}>Text Color</div>
-                <div style={{display: 'flex', gap: '6px', flexWrap: 'nowrap', alignItems: 'center'}}>
-                  {[...fixedTexts, ...recentTextColors.filter(c => !isDefaultColor(c))].map((color, i) => (
-                    <button
-                      key={'text'+i}
-                      type="button"
-                      style={{
-                        width: '20px',
-                        height: '20px',
-                        flexShrink: 0,
-                        borderRadius: '50%',
-                        background: color === 'transparent' ? 'url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVQIW2NkYGD4z8DAwMgAI0AMDA4YAQc0D+oAAAAASUVORK5CYII=)' : color,
-                        border: activeText?.toLowerCase() === color.toLowerCase() ? '2px solid var(--color-accent)' : '1px solid rgba(0,0,0,0.12)',
-                        cursor: 'pointer',
-                        boxShadow: activeText?.toLowerCase() === color.toLowerCase() ? '0 0 0 2px var(--color-accent-subtle)' : 'none'
-                      }}
-                      onClick={() => handleTextColorSelect(color)}
-                      title={color}
-                    />
-                  ))}
-                  <button type="button" style={{width: '20px', height: '20px', flexShrink: 0, borderRadius: '50%', background: 'transparent', border: '1px dashed var(--color-border-subtle, #cbd5e1)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--color-text-secondary)', cursor: 'pointer', position: 'relative'}} title="Custom Color">
-                    <span style={{fontSize: '12px', lineHeight: 1}}>+</span>
-                    <input
-                      type="color"
-                      id="picker-text"
-                      title="Text Color"
-                      defaultValue="#0f172a"
-                      style={{position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', opacity: 0, cursor: 'pointer'}}
-                      onInput={(e: any) => handleTextColorSelect(e.target.value)}
-                      onChange={(e: any) => handleTextColorSelect(e.target.value)}
-                    />
-                  </button>
-                </div>
-              </div>
-
-              <div id="row-text-inside" style={{borderTop: '1px solid var(--color-border-subtle, #e2e8f0)', paddingTop: '8px', marginTop: '2px', display: 'none', alignItems: 'center', gap: '6px'}}>
-                <button
-                  className="tb-font-btn"
-                  data-action="text-inside"
-                  type="button"
-                  style={{
-                    flex: 1,
-                    height: '28px',
-                    border: '1px solid var(--color-border-subtle, #e2e8f0)',
-                    background: 'var(--color-bg-base)',
-                    color: 'var(--color-text-primary)',
-                    cursor: 'pointer',
-                    borderRadius: '6px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '4px',
-                    fontSize: '11px',
-                    fontWeight: 500,
-                    transition: 'all 0.15s ease',
-                    whiteSpace: 'nowrap',
-                    padding: '0 8px'
-                  }}
-                  title="Toggle text label position inside or outside"
-                >
-                  <span className="material-symbols-outlined" style={{fontSize: '15px', color: 'var(--color-accent)'}}>vertical_align_center</span>
-                  <span id="text-inside-label">Move Inside</span>
-                </button>
-                <div id="container-text-outside-pos" style={{display: 'none', alignItems: 'center', gap: '2px', background: 'var(--color-bg-base)', borderRadius: '6px', border: '1px solid var(--color-border-subtle, #e2e8f0)', padding: '2px', height: '28px', boxSizing: 'border-box'}}>
-                  <button className="tb-font-btn" data-action="text-pos-top" type="button" style={{width: '22px', height: '22px', border: 'none', background: 'transparent', cursor: 'pointer', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--color-text-secondary)', padding: 0}} title="Position Top">
-                    <span className="material-symbols-outlined" style={{fontSize: '15px'}}>align_vertical_top</span>
-                  </button>
-                  <button className="tb-font-btn" data-action="text-pos-bottom" type="button" style={{width: '22px', height: '22px', border: 'none', background: 'transparent', cursor: 'pointer', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--color-text-secondary)', padding: 0}} title="Position Bottom">
-                    <span className="material-symbols-outlined" style={{fontSize: '15px'}}>align_vertical_bottom</span>
-                  </button>
-                  <button className="tb-font-btn" data-action="text-pos-left" type="button" style={{width: '22px', height: '22px', border: 'none', background: 'transparent', cursor: 'pointer', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--color-text-secondary)', padding: 0}} title="Position Left">
-                    <span className="material-symbols-outlined" style={{fontSize: '15px'}}>align_horizontal_left</span>
-                  </button>
-                  <button className="tb-font-btn" data-action="text-pos-right" type="button" style={{width: '22px', height: '22px', border: 'none', background: 'transparent', cursor: 'pointer', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--color-text-secondary)', padding: 0}} title="Position Right">
-                    <span className="material-symbols-outlined" style={{fontSize: '15px'}}>align_horizontal_right</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-          </div>
-          
-          {/* Edge Formatting Tools (Line style & Arrowhead with active selection highlight) */}
-          <div id="edge-formatting-tools" style={{display: 'none', gap: '4px'}}>
-            {/* Line Style Dropdown */}
-            <div className="tb-dropdown-container">
-              <button
-                className={`tb-dropdown-btn ${openDropdown === 'line' ? 'active' : ''}`}
-                type="button"
-                title="Line Style"
-                id="btn-line-style"
-                onClick={(e) => { e.stopPropagation(); setOpenDropdown(prev => prev === 'line' ? null : 'line'); }}
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} style={{width: 16, height: 16}}><path d="M5 12h14" /></svg>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} style={{width: 14, height: 14, marginLeft: '2px'}}><polyline points="6 9 12 15 18 9" /></svg>
-              </button>
-              
-              <div
-                className={`tb-dropdown-menu ${openDropdown === 'line' ? 'show' : ''}`}
-                id="menu-line-style"
-                style={{
-                  width: '150px',
-                  padding: '6px',
-                  borderRadius: '8px',
-                  boxShadow: 'var(--shadow-float, 0 8px 24px rgba(15, 23, 42, 0.12))',
-                  border: '1px solid var(--color-border-default, #e2e8f0)',
-                  left: 0,
-                  display: openDropdown === 'line' ? 'flex' : 'none',
-                  flexDirection: 'column'
-                }}
-              >
-                {[
-                  {
-                    id: 'solid',
-                    label: 'Solid',
-                    svg: <svg width="60" height="20" style={{flexShrink: 0}}><line x1="0" y1="10" x2="60" y2="10" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="edge-stroke-preview" /></svg>
-                  },
-                  {
-                    id: 'dashed',
-                    label: 'Dashed',
-                    svg: <svg width="60" height="20" style={{flexShrink: 0}}><line x1="0" y1="10" x2="60" y2="10" stroke="currentColor" strokeWidth="2" strokeDasharray="6,4" strokeLinecap="round" className="edge-stroke-preview" /></svg>
-                  },
-                  {
-                    id: 'dotted',
-                    label: 'Dotted',
-                    svg: <svg width="60" height="20" style={{flexShrink: 0}}><line x1="0" y1="10" x2="60" y2="10" stroke="currentColor" strokeWidth="2" strokeDasharray="2,4" strokeLinecap="round" className="edge-stroke-preview" /></svg>
-                  },
-                  {
-                    id: 'curved',
-                    label: 'Curved',
-                    svg: <svg width="60" height="20" style={{flexShrink: 0}}><path d="M 0 14 Q 30 2 60 14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="edge-stroke-preview" /></svg>
-                  }
-                ].map(opt => (
-                  <div
-                    key={opt.id}
-                    className={`tb-dropdown-item ${edgeLineStyle === opt.id ? 'active-edge-option' : ''}`}
-                    data-edge-action={`line-${opt.id}`}
-                    onClick={() => {
-                      setEdgeLineStyle(opt.id as any);
-                      document.dispatchEvent(new CustomEvent('edge-line-style-change', { detail: { style: opt.id } }));
-                    }}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: '6px 8px',
-                      height: '32px',
-                      borderRadius: '6px',
-                      marginBottom: '2px',
-                      background: edgeLineStyle === opt.id ? 'var(--color-accent-subtle)' : 'transparent',
-                      border: edgeLineStyle === opt.id ? '1px solid var(--color-accent)' : '1px solid transparent',
-                      color: edgeLineStyle === opt.id ? 'var(--color-accent)' : 'var(--color-text-primary)',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    <div style={{display: 'flex', alignItems: 'center', gap: '8px'}}>
-                      {opt.svg}
-                      <span style={{fontSize: '11px', fontWeight: 500}}>{opt.label}</span>
-                    </div>
-                    {edgeLineStyle === opt.id && (
-                      <span className="material-symbols-outlined" style={{fontSize: '16px', color: 'var(--color-accent)'}}>check</span>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Arrowhead Style Dropdown */}
-            <div className="tb-dropdown-container">
-              <button
-                className={`tb-dropdown-btn ${openDropdown === 'arrowhead' ? 'active' : ''}`}
-                type="button"
-                title="Arrowhead Style"
-                id="btn-arrowhead-style"
-                onClick={(e) => { e.stopPropagation(); setOpenDropdown(prev => prev === 'arrowhead' ? null : 'arrowhead'); }}
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} style={{width: 16, height: 16}}><path d="M5 12h14" /><path d="M15 16l4-4-4-4" /></svg>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} style={{width: 14, height: 14, marginLeft: '2px'}}><polyline points="6 9 12 15 18 9" /></svg>
-              </button>
-              
-              <div
-                className={`tb-dropdown-menu ${openDropdown === 'arrowhead' ? 'show' : ''}`}
-                id="menu-arrowhead-style"
-                style={{
-                  width: '150px',
-                  padding: '6px',
-                  borderRadius: '8px',
-                  boxShadow: 'var(--shadow-float, 0 8px 24px rgba(15, 23, 42, 0.12))',
-                  border: '1px solid var(--color-border-default, #e2e8f0)',
-                  left: 0,
-                  display: openDropdown === 'arrowhead' ? 'flex' : 'none',
-                  flexDirection: 'column'
-                }}
-              >
-                {[
-                  {
-                    id: 'none',
-                    label: 'None',
-                    svg: (
-                      <svg width="60" height="20" style={{flexShrink: 0}}>
-                        <line x1="0" y1="10" x2="56" y2="10" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="edge-stroke-preview" />
-                      </svg>
-                    )
-                  },
-                  {
-                    id: 'solid',
-                    label: 'Solid',
-                    svg: (
-                      <svg width="60" height="20" style={{flexShrink: 0}}>
-                        <line x1="0" y1="10" x2="48" y2="10" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="edge-stroke-preview" />
-                        <polygon points="48,6 58,10 48,14" fill="currentColor" className="edge-fill-preview" />
-                      </svg>
-                    )
-                  },
-                  {
-                    id: 'open',
-                    label: 'Open',
-                    svg: (
-                      <svg width="60" height="20" style={{flexShrink: 0}}>
-                        <line x1="0" y1="10" x2="52" y2="10" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="edge-stroke-preview" />
-                        <path d="M 48 6 L 56 10 L 48 14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="edge-stroke-preview" />
-                      </svg>
-                    )
-                  },
-                  {
-                    id: 'diamond',
-                    label: 'Diamond',
-                    svg: (
-                      <svg width="60" height="20" style={{flexShrink: 0}}>
-                        <line x1="0" y1="10" x2="46" y2="10" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="edge-stroke-preview" />
-                        <polygon points="50,5 57,10 50,15 43,10" fill="currentColor" className="edge-fill-preview" />
-                      </svg>
-                    )
-                  },
-                  {
-                    id: 'circle',
-                    label: 'Circle',
-                    svg: (
-                      <svg width="60" height="20" style={{flexShrink: 0}}>
-                        <line x1="0" y1="10" x2="50" y2="10" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="edge-stroke-preview" />
-                        <circle cx="53" cy="10" r="4" fill="currentColor" className="edge-fill-preview" />
-                      </svg>
-                    )
-                  }
-                ].map(opt => (
-                  <div
-                    key={opt.id}
-                    className={`tb-dropdown-item ${edgeArrowhead === opt.id ? 'active-edge-option' : ''}`}
-                    data-edge-action={`arrowhead-${opt.id}`}
-                    onClick={() => {
-                      setEdgeArrowhead(opt.id as any);
-                      document.dispatchEvent(new CustomEvent('edge-arrowhead-change', { detail: { arrowhead: opt.id } }));
-                    }}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: '6px 8px',
-                      height: '32px',
-                      borderRadius: '6px',
-                      marginBottom: '2px',
-                      background: edgeArrowhead === opt.id ? 'var(--color-accent-subtle)' : 'transparent',
-                      border: edgeArrowhead === opt.id ? '1px solid var(--color-accent)' : '1px solid transparent',
-                      color: edgeArrowhead === opt.id ? 'var(--color-accent)' : 'var(--color-text-primary)',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    <div style={{display: 'flex', alignItems: 'center', gap: '8px'}}>
-                      {opt.svg}
-                      <span style={{fontSize: '11px', fontWeight: 500}}>{opt.label}</span>
-                    </div>
-                    {edgeArrowhead === opt.id && (
-                      <span className="material-symbols-outlined" style={{fontSize: '16px', color: 'var(--color-accent)'}}>check</span>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Arrow Color Dropdown */}
-            <div className="tb-dropdown-container">
-              <button
-                className={`tb-dropdown-btn ${openDropdown === 'arrow-color' ? 'active' : ''}`}
-                type="button"
-                title="Arrow Color"
-                id="btn-arrow-color"
-                onClick={(e) => { e.stopPropagation(); setOpenDropdown(prev => prev === 'arrow-color' ? null : 'arrow-color'); }}
-              >
-                <span className="material-symbols-outlined" style={{ fontSize: '16px' }}>palette</span>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} style={{width: 14, height: 14, marginLeft: '2px'}}><polyline points="6 9 12 15 18 9" /></svg>
-              </button>
-              
-              <div
-                className={`tb-dropdown-menu ${openDropdown === 'arrow-color' ? 'show' : ''}`}
-                id="menu-arrow-color"
-                style={{
-                  width: '202px',
-                  boxSizing: 'border-box',
-                  padding: '10px 12px',
-                  borderRadius: '8px',
-                  boxShadow: 'var(--shadow-float, 0 8px 24px rgba(15, 23, 42, 0.12))',
-                  border: '1px solid var(--color-border-default, #e2e8f0)',
-                  left: 0,
-                  display: openDropdown === 'arrow-color' ? 'flex' : 'none',
-                  flexDirection: 'column'
-                }}
-              >
-                <div style={{marginBottom: '10px'}}>
-                  <div style={{fontSize: '10px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--color-text-hint)', marginBottom: '6px'}}>
-                    Line Weight
-                  </div>
-                  <div style={{display: 'inline-flex', alignItems: 'center', background: 'var(--color-bg-base)', borderRadius: '6px', border: '1px solid var(--color-border-subtle, #e2e8f0)', padding: '2px', height: '24px', boxSizing: 'border-box'}}>
-                    <button
-                      type="button"
-                      style={{width: '20px', height: '20px', minWidth: '20px', border: 'none', background: 'transparent', cursor: 'pointer', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--color-text-secondary)', fontSize: '13px', padding: 0}}
-                      onClick={() => {
-                        const newW = Math.max(0.5, Number((edgeStrokeWidth - 0.5).toFixed(1)));
-                        setEdgeStrokeWidth(newW);
-                        document.dispatchEvent(new CustomEvent('edge-stroke-width-change', { detail: { width: newW } }));
-                      }}
-                      title="Decrease line weight"
-                    >−</button>
-                    <input
-                      key={edgeStrokeWidth}
-                      type="text"
-                      defaultValue={`${edgeStrokeWidth}px`}
-                      style={{width: '38px', minWidth: '38px', maxWidth: '38px', height: '20px', padding: 0, margin: '0 2px', textAlign: 'center', border: 'none', background: 'transparent', outline: 'none', fontFamily: 'var(--font-mono)', fontSize: '11px', fontWeight: 600, color: 'var(--color-text-primary)', boxSizing: 'border-box'}}
-                      onBlur={(event) => {
-                        const raw = event.currentTarget.value.replace(/px/g, '').trim();
-                        const val = Number(raw);
-                        if (!raw || !Number.isFinite(val) || val <= 0 || val > 20) {
-                          event.currentTarget.value = `${edgeStrokeWidth}px`;
-                          return;
-                        }
-                        const finalVal = Number(val.toFixed(1));
-                        setEdgeStrokeWidth(finalVal);
-                        document.dispatchEvent(new CustomEvent('edge-stroke-width-change', { detail: { width: finalVal } }));
-                        event.currentTarget.value = `${finalVal}px`;
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter') event.currentTarget.blur();
-                        if (event.key === 'Escape') {
-                          event.currentTarget.value = `${edgeStrokeWidth}px`;
-                          event.currentTarget.blur();
-                        }
-                      }}
-                    />
-                    <button
-                      type="button"
-                      style={{width: '20px', height: '20px', minWidth: '20px', border: 'none', background: 'transparent', cursor: 'pointer', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--color-text-secondary)', fontSize: '13px', padding: 0}}
-                      onClick={() => {
-                        const newW = Math.min(20, Number((edgeStrokeWidth + 0.5).toFixed(1)));
-                        setEdgeStrokeWidth(newW);
-                        document.dispatchEvent(new CustomEvent('edge-stroke-width-change', { detail: { width: newW } }));
-                      }}
-                      title="Increase line weight"
-                    >+</button>
-                  </div>
-                </div>
-
-                <div style={{fontSize: '10px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--color-text-hint)', marginBottom: '6px'}}>
-                  Arrow Color
-                </div>
-                <div style={{display: 'flex', gap: '6px', flexWrap: 'nowrap', alignItems: 'center'}}>
-                  {[...fixedArrowColors, ...recentArrowColors.filter(c => !isDefaultColor(c))].map((color, i) => {
-                    const isSelected = activeArrowColor?.toLowerCase() === color.toLowerCase() ||
-                      (color.includes('color-accent') && (activeArrowColor?.toLowerCase() === '#6b4ee6' || activeArrowColor?.includes('color-accent')));
-                    return (
-                      <button
-                        key={'arrow-color-'+i}
-                        type="button"
-                        style={{
-                          width: '20px',
-                          height: '20px',
-                          flexShrink: 0,
-                          borderRadius: '50%',
-                          background: color,
-                          border: isSelected ? '2px solid var(--color-accent)' : '1px solid rgba(0,0,0,0.12)',
-                          boxShadow: isSelected ? '0 0 0 2px var(--color-accent-subtle)' : 'none',
-                          cursor: 'pointer'
-                        }}
-                        onClick={() => handleArrowColorSelect(color)}
-                        title={color}
-                      />
-                    );
-                  })}
-                  <button type="button" style={{width: '20px', height: '20px', flexShrink: 0, borderRadius: '50%', background: 'transparent', border: '1px dashed var(--color-border-subtle, #cbd5e1)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--color-text-secondary)', position: 'relative', cursor: 'pointer'}} title="Custom Color">
-                    <span style={{fontSize: '12px', lineHeight: 1}}>+</span>
-                    <input
-                      type="color"
-                      id="picker-arrow-color"
-                      title="Arrow Color"
-                      defaultValue="#0f172a"
-                      style={{position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', opacity: 0, cursor: 'pointer'}}
-                      onInput={(e: any) => handleArrowColorSelect(e.target.value)}
-                      onChange={(e: any) => handleArrowColorSelect(e.target.value)}
-                    />
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
+          {nodeStyle ? <NodeAppearance key={nodeStyle.id} style={nodeStyle} open={openDropdown} setOpen={setOpenDropdown}
+              onApply={patch => document.dispatchEvent(new CustomEvent('node-appearance-change', { detail: patch }))} />
+            : connectionStyle && <ConnectionAppearance style={connectionStyle} open={openDropdown} setOpen={setOpenDropdown}
+              onApply={patch => document.dispatchEvent(new CustomEvent('connection-appearance-change', { detail: patch }))} />}
         </div>
 
         {/* Zoom HUD */}
         <div className="canvas-hud">
-          <div className="hud-zoom">
-            <div className="hud-zoom__btn" id="hud-zoom-out" title="Zoom Out">−</div>
-            <div className="hud-zoom__level" id="hud-zoom-level" title="Reset Zoom">100%</div>
-            <div className="hud-zoom__btn" id="hud-zoom-in" title="Zoom In">+</div>
-          </div>
+          <EditableCanvasZoom />
           <div className="hud-btn" id="hud-fit" title="Fit to Screen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}><polyline points="4 14 4 20 10 20" /><polyline points="20 10 20 4 14 4" /><line x1={14} y1={10} x2={21} y2={3} /><line x1={3} y1={21} x2={10} y2={14} /></svg> Fit</div>
           <div className="hud-divider" />
           <div className="hud-icon-btn active" id="hud-snap" title="Snap to Grid"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="4" cy="4" r="2" /><circle cx="12" cy="4" r="2" /><circle cx="20" cy="4" r="2" /><circle cx="4" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="20" cy="12" r="2" /><circle cx="4" cy="20" r="2" /><circle cx="12" cy="20" r="2" /><circle cx="20" cy="20" r="2" /></svg></div>
@@ -4249,7 +3828,7 @@ const ModelEditor = () => {
         onSelectSavedCalculation={id => {
           if (!activeStudy?.path) return;
           const requestId = ++resultSelectionRequestRef.current;
-          if (['cta', 'ipma', 'predict', 'pca'].includes(id)) {
+          if (isStructuralAnalysis(id) || ['cta', 'ipma', 'predict', 'pca', 'cbsem', 'cbsem_bootstrap', 'cbsem_mga', 'cbsem_invariance', 'cbsem_mga_comparison', 'cbsem_comparison', 'cbsem_pca', 'ordinal_pls', 'ordinal_bootstrap', 'experimental_fimix', 'experimental_pos'].includes(id)) {
             setActiveCalculation(id);
             setActiveResultTab(`analysis_${id}`);
             setLatestAnalysis({ id, revision: Date.now() });
@@ -4304,43 +3883,35 @@ const ModelEditor = () => {
         hasModeration={!plsResults?.is_mga && moderationSections(plsResults?.moderation, plsResults).length > 0}
         moderationSections={moderationSections(plsResults?.moderation, plsResults)}
       />
-      {activeResultTab.startsWith('analysis_') && <div hidden id="analysis-export-tables"><StandaloneAnalysisResults id={activeCalculation} data={analysisResultsMap[activeCalculation]} /><section><h2>Run details</h2><AnalysisRunDetails id={activeCalculation} data={analysisResultsMap[activeCalculation]} /></section></div>}
       {/* ─── Center Results Area ─── */}
       <main className="results-main">
-        {/* Secondary Header inline with filter search */}
-        <div className="results-secondary-header">
-          <button
-            className="results-tool-btn results-tool-btn--accent results-snapshot-copy"
-            type="button"
-            onClick={handleOpenSnapshotModal}
-            title="Save results and model diagram as a snapshot in this study"
-            style={{ marginLeft: 'auto' }}
-          >
-            <span>Save Snapshot</span>
-          </button>
-
-          {/* Export All dropdown on right end (below Calculate) */}
-          <div className="subheader__dropdown-container" ref={exportAllRef}>
-            <button
-              type="button"
-              aria-expanded={isExportAllMenuOpen}
-              aria-haspopup="menu"
-              onClick={() => setIsExportAllMenuOpen(prev => !prev)}
-              title="Export all tables from this calculation"
-              className="results-tool-btn results-tool-btn--accent results-aligned-action"
-            >
-              <Download size={13} />
-              <span>Export All</span>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" style={{ width: 13, height: 13, marginLeft: -2, transform: isExportAllMenuOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s ease' }}><polyline points="6 9 12 15 18 9" /></svg>
-            </button>
-            {isExportAllMenuOpen && (
-              <div className="subheader__dropdown-menu" role="menu" style={{ right: 0, left: 'auto', minWidth: 210 }}>
-                <button type="button" className="subheader__dropdown-item" role="menuitem" onClick={() => { setIsExportAllMenuOpen(false); void handleExportAllTables('csv'); }}>Export all tables as CSV</button>
-                <button type="button" className="subheader__dropdown-item" role="menuitem" onClick={() => { setIsExportAllMenuOpen(false); void handleExportAllTables('excel'); }}>Export all tables as Excel</button>
-                <button type="button" className="subheader__dropdown-item" role="menuitem" onClick={() => { setIsExportAllMenuOpen(false); void handleExportAllTables('html'); }}>Export all tables as HTML</button>
-                <button type="button" className="subheader__dropdown-item" role="menuitem" onClick={() => { setIsExportAllMenuOpen(false); setReportCurrentTableOnly(false); setIsReportExportModalOpen(true); }}>Export report (PDF / DOCX)</button>
-              </div>
-            )}
+        {/* Header Area with Inline Title and Table Actions */}
+        <div className="report-header">
+          <div className="report-header__top">
+            <div>
+              <h1 className="report-header__title" title={reportTabDetails.title}>
+                <span className="report-header__name">{reportTabDetails.title}</span>
+                {reportTabDetails.badge && <span className="report-header__title-sub" title={reportTabDetails.badge}>{reportTabDetails.badge}</span>}
+                {!activeResultTab.startsWith('analysis_') && plsResults?.is_consistent && <span className="report-header__title-sub">Consistent PLS</span>}
+              </h1>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+              <button
+                className="results-tool-btn results-aligned-action results-table-action"
+                type="button"
+                onClick={handleCopyCurrentTable}
+                title="Copy all tables on this page to clipboard"
+                style={{
+                  backgroundColor: copiedPageTable ? 'rgba(34, 197, 94, 0.12)' : undefined,
+                  color: copiedPageTable ? '#16a34a' : undefined,
+                  borderColor: copiedPageTable ? '#16a34a' : undefined,
+                }}
+              >
+                {copiedPageTable ? <Check size={13} strokeWidth={2.5} /> : <Copy size={13} />}
+                <span>{copiedPageTable ? 'Copied!' : 'Copy Table'}</span>
+              </button>
+              <ResultsExportMenu onExport={exportResults} />
+            </div>
           </div>
         </div>
 
@@ -4393,962 +3964,7 @@ const ModelEditor = () => {
           </div>
         )}
 
-        {/* Header Area with Inline Title and Table Actions */}
-        <div className="report-header">
-          <div className="report-header__top">
-            <div>
-              <h1 className="report-header__title">
-                {reportTabDetails.title}
-                <span className="report-header__title-sub">{reportTabDetails.badge}</span>
-                {!activeResultTab.startsWith('analysis_') && plsResults?.is_consistent && <span className="report-header__title-sub">Consistent PLS</span>}
-              </h1>
-              <p className="report-header__subtitle">{reportTabDetails.subtitle}</p>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
-              <button
-                className="results-tool-btn results-snapshot-copy results-table-action"
-                type="button"
-                onClick={handleCopyCurrentTable}
-                title="Copy all tables on this page to clipboard"
-                style={{
-                  backgroundColor: copiedPageTable ? 'rgba(34, 197, 94, 0.12)' : undefined,
-                  color: copiedPageTable ? '#16a34a' : undefined,
-                  borderColor: copiedPageTable ? '#16a34a' : undefined,
-                }}
-              >
-                {copiedPageTable ? <Check size={13} strokeWidth={2.5} /> : <Copy size={13} />}
-                <span>{copiedPageTable ? 'Copied!' : 'Copy Table'}</span>
-              </button>
-              <div className="subheader__dropdown-container" ref={exportDropdownRef}>
-                <button
-                  type="button"
-                  aria-expanded={isExportMenuOpen}
-                  aria-haspopup="menu"
-                  onClick={() => setIsExportMenuOpen(prev => !prev)}
-                  title="Export the current results table"
-                  className="results-tool-btn results-aligned-action results-table-action"
-                >
-                  <Download size={13} />
-                  <span>Export</span>
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" style={{ width: 13, height: 13, marginLeft: -2, transform: isExportMenuOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s ease' }}><polyline points="6 9 12 15 18 9" /></svg>
-                </button>
-                {isExportMenuOpen && (
-                  <div className="subheader__dropdown-menu" role="menu" style={{ right: 0, left: 'auto', minWidth: 220 }}>
-                    <button type="button" className="subheader__dropdown-item" role="menuitem" onClick={() => { setIsExportMenuOpen(false); handleExportCurrentTable(); }}>Current table as CSV</button>
-                    <button type="button" className="subheader__dropdown-item" role="menuitem" onClick={() => { setIsExportMenuOpen(false); void handleExportExcel(); }}>Current table as Excel</button>
-                    <button type="button" className="subheader__dropdown-item" role="menuitem" onClick={() => { setIsExportMenuOpen(false); handleExportHtml(); }}>Current table as HTML</button>
-                    <div style={{ height: 1, background: 'var(--color-border-subtle)', margin: '2px 0' }} />
-                    <button type="button" className="subheader__dropdown-item" role="menuitem" onClick={() => { setIsExportMenuOpen(false); setReportCurrentTableOnly(true); setIsReportExportModalOpen(true); }}>Export report (PDF / DOCX)</button>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Dynamic Table Area */}
-        <div className="table-container">
-          <div className={currentTabId.startsWith('analysis_') ? undefined : 'scientific-table-wrap'}>
-            {currentTabId.startsWith('analysis_') ? (
-              analysisLoading[activeCalculation] ? <p className="results-empty-note">Loading analysis output…</p> : analysisErrors[activeCalculation] ? <p className="results-empty-note">{analysisErrors[activeCalculation]} <button type="button" onClick={() => void loadAnalysis(activeCalculation)}>Retry</button></p> : currentTabId === 'analysis_run_details' ? <div className="scientific-table-wrap"><AnalysisRunDetails id={activeCalculation} data={analysisResultsMap[activeCalculation]} /></div> : <StandaloneAnalysisResults id={activeCalculation} data={analysisResultsMap[activeCalculation]} section={standaloneAnalysisSectionIndex(activeResultTab)} />
-            ) : plsResults?.is_mga && plsResults?.mga_report ? (
-              <MgaActiveTableView
-                report={plsResults.mga_report}
-                activeTab={activeResultTab}
-              />
-            ) : currentTabId.startsWith('moderation') && plsResults?.moderation ? (
-              <ModerationDetails data={plsResults.moderation} results={plsResults} section={currentTabId.split('::')[1] ?? '0'} />
-            ) : currentTabId === 'specific_indirect_effects' && (plsResults || analysisResultsMap.mediation || analysisLoading.mediation || analysisErrors.mediation) ? (
-              <>
-                {analysisLoading.mediation && <p className="results-empty-note">Loading mediation results...</p>}
-                {analysisErrors.mediation && <p className="results-empty-note">{analysisErrors.mediation} <button type="button" onClick={() => void loadAnalysis('mediation')}>Retry</button></p>}
-                <SpecificIndirectResults results={plsResults} mediation={analysisResultsMap.mediation} mediationStale={analysisStale.mediation} />
-              </>
-            ) : !plsResults ? (
-              <div style={{ padding: '60px 20px', textAlign: 'center', color: '#64748b' }}>
-                <svg style={{ width: 48, height: 48, margin: '0 auto 16px', color: '#94a3b8' }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5}>
-                  <path d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                </svg>
-                <h3 style={{ margin: '0 0 8px', fontSize: '16px', fontWeight: 600, color: '#334155' }}>Model estimates unavailable</h3>
-                <p style={{ margin: 0, fontSize: '13px' }}>Run the PLS-SEM algorithm to display the core model estimates. Any completed analysis output is shown below.</p>
-              </div>
-            ) : currentTabId === 'path_coefficients' ? (
-              getTableMode('path_coefficients') === 'matrix' ? (
-                <table className="scientific-table">
-                  <thead>
-                    <tr>
-                      <th>
-                        <TableHeaderToggle
-                          label="Source \ Target"
-                          mode={getTableMode('path_coefficients')}
-                          onToggle={(m) => setTableMode('path_coefficients', m)}
-                        />
-                      </th>
-                      {targetConstructs.map(c => (
-                        <th key={c}>{getConstructName(c)}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {resultConstructs.map(sourceC => (
-                      <tr key={sourceC}>
-                        <td>
-                          {renderConstructLabel(sourceC)}
-                        </td>
-                        {targetConstructs.map(targetC => {
-                          const val = plsResults.structural?.path_coefficients?.[targetC]?.[sourceC];
-                          if (val !== undefined && val !== null) {
-                            return (
-                              <td key={targetC} className="cell-sig">
-                                <div className="cell-value">{fmt(val)}</div>
-                              </td>
-                            );
-                          }
-                          return <td key={targetC} className="cell-empty">—</td>;
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              ) : (
-                <table className="scientific-table">
-                  <thead>
-                    <tr>
-                      <th>
-                        <TableHeaderToggle
-                          label="Predictor (From)"
-                          mode={getTableMode('path_coefficients')}
-                          onToggle={(m) => setTableMode('path_coefficients', m)}
-                        />
-                      </th>
-                      <th>Target (To)</th>
-                      <th>Path Coefficient (β)</th>
-                      <th>f² Effect Size</th>
-                      <th>Inner VIF</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {Object.entries(plsResults.structural?.path_coefficients || {}).flatMap(([target, preds]: [string, any]) =>
-                      Object.entries(preds || {}).map(([pred, val]: [string, any]) => {
-                        const f2 = plsResults.structural?.f_squared?.[target]?.[pred];
-                        const vif = plsResults.structural?.inner_vif?.[target]?.[pred];
-                        return (
-                          <tr key={`${pred}->${target}`}>
-                            <td>
-                              {renderConstructLabel(pred)}
-                            </td>
-                            <td>
-                              {renderConstructLabel(target)}
-                            </td>
-                            <td className="cell-sig">
-                              <div className="cell-value">{fmt(val)}</div>
-                            </td>
-                            <td>{f2 !== undefined ? fmt(f2) : '—'}</td>
-                            <td>{vif != null ? fmt(vif) : '—'}</td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              )
-            ) : currentTabId === 'total_indirect_effects' ? (
-              getTableMode('total_indirect_effects') === 'matrix' ? (
-                <table className="scientific-table">
-                  <thead>
-                    <tr>
-                      <th>
-                        <TableHeaderToggle
-                          label="Source \ Target"
-                          mode={getTableMode('total_indirect_effects')}
-                          onToggle={(m) => setTableMode('total_indirect_effects', m)}
-                        />
-                      </th>
-                      {targetConstructs.map(c => (
-                        <th key={c}>{getConstructName(c)}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {resultConstructs.map(sourceC => (
-                      <tr key={sourceC}>
-                        <td>
-                          {renderConstructLabel(sourceC)}
-                        </td>
-                        {targetConstructs.map(targetC => {
-                          if (sourceC === targetC) return <td key={targetC} className="cell-empty">—</td>;
-                          const eff = (plsResults.structural?.effects || []).find((e: any) => e.from === sourceC && e.to === targetC);
-                          if (eff && eff.indirect !== undefined && eff.indirect !== null) {
-                            return (
-                              <td key={targetC} className="cell-sig">
-                                <div className="cell-value">{fmt(eff.indirect)}</div>
-                              </td>
-                            );
-                          }
-                          return <td key={targetC} className="cell-empty">—</td>;
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              ) : (
-                <table className="scientific-table">
-                  <thead>
-                    <tr>
-                      <th>
-                        <TableHeaderToggle
-                          label="Source (From)"
-                          mode={getTableMode('total_indirect_effects')}
-                          onToggle={(m) => setTableMode('total_indirect_effects', m)}
-                        />
-                      </th>
-                      <th>Target (To)</th>
-                      <th>Indirect Effect</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(plsResults.structural?.effects || []).map((eff: any, idx: number) => (
-                      <tr key={idx}>
-                        <td>
-                          {renderConstructLabel(eff.from)}
-                        </td>
-                        <td>
-                          {renderConstructLabel(eff.to)}
-                        </td>
-                        <td className="cell-sig">
-                          <div className="cell-value">{fmt(eff.indirect)}</div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )
-            ) : currentTabId === 'total_effects' ? (
-              getTableMode('total_effects') === 'matrix' ? (
-                <table className="scientific-table">
-                  <thead>
-                    <tr>
-                      <th>
-                        <TableHeaderToggle
-                          label="Source \ Target"
-                          mode={getTableMode('total_effects')}
-                          onToggle={(m) => setTableMode('total_effects', m)}
-                        />
-                      </th>
-                      {targetConstructs.map(c => (
-                        <th key={c}>{getConstructName(c)}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {resultConstructs.map(sourceC => (
-                      <tr key={sourceC}>
-                        <td>
-                          {renderConstructLabel(sourceC)}
-                        </td>
-                        {targetConstructs.map(targetC => {
-                          if (sourceC === targetC) return <td key={targetC} className="cell-empty">—</td>;
-                          const eff = (plsResults.structural?.effects || []).find((e: any) => e.from === sourceC && e.to === targetC);
-                          if (eff && eff.total !== undefined && eff.total !== null) {
-                            return (
-                              <td key={targetC} className="cell-sig">
-                                <div className="cell-value">{fmt(eff.total)}</div>
-                              </td>
-                            );
-                          }
-                          return <td key={targetC} className="cell-empty">—</td>;
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              ) : (
-                <table className="scientific-table">
-                  <thead>
-                    <tr>
-                      <th>
-                        <TableHeaderToggle
-                          label="Source (From)"
-                          mode={getTableMode('total_effects')}
-                          onToggle={(m) => setTableMode('total_effects', m)}
-                        />
-                      </th>
-                      <th>Target (To)</th>
-                      <th>Direct Effect</th>
-                      <th>Indirect Effect</th>
-                      <th>Total Effect</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(plsResults.structural?.effects || []).map((eff: any, idx: number) => (
-                      <tr key={idx}>
-                        <td>
-                          {renderConstructLabel(eff.from)}
-                        </td>
-                        <td>
-                          {renderConstructLabel(eff.to)}
-                        </td>
-                        <td>{fmt(eff.direct)}</td>
-                        <td>{fmt(eff.indirect)}</td>
-                        <td className="cell-sig">
-                          <div className="cell-value">{fmt(eff.total)}</div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )
-            ) : currentTabId === 'outer_loadings' ? (
-              getTableMode('outer_loadings') === 'matrix' ? (
-                <table className="scientific-table">
-                  <thead>
-                    <tr>
-                      <th>
-                        <TableHeaderToggle
-                          label="Indicator \ Construct"
-                          mode={getTableMode('outer_loadings')}
-                          onToggle={(m) => setTableMode('outer_loadings', m)}
-                        />
-                      </th>
-                      {resultConstructs.map(c => (
-                        <th key={c}>{getConstructName(c)}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {allIndicators.map(iid => (
-                      <tr key={iid}>
-                        <td><strong>{getIndicatorName(iid)}</strong></td>
-                        {resultConstructs.map(cid => {
-                          const val = plsResults.measurement?.outer_loadings?.[cid]?.[iid];
-                          if (val !== undefined && val !== null) {
-                            const num = Number(val);
-                            const isHigh = num >= 0.708;
-                            return (
-                              <td key={cid} className={isHigh ? 'cell-sig' : 'cell-ns'}>
-                                <div className="cell-value">{fmt(num)}</div>
-                              </td>
-                            );
-                          }
-                          return <td key={cid} className="cell-empty">—</td>;
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              ) : (
-                <table className="scientific-table">
-                  <thead>
-                    <tr>
-                      <th>
-                        <TableHeaderToggle
-                          label="Construct"
-                          mode={getTableMode('outer_loadings')}
-                          onToggle={(m) => setTableMode('outer_loadings', m)}
-                        />
-                      </th>
-                      <th>Indicator</th>
-                      <th>Outer Loading (λ)</th>
-                      <th>Indicator Reliability (λ²)</th>
-                      <th>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {Object.entries(plsResults.measurement?.outer_loadings || {}).flatMap(([cid, loads]: [string, any]) =>
-                      Object.entries(loads || {}).map(([iid, val]: [string, any]) => {
-                        const loadNum = Number(val);
-                        const rel = plsResults.measurement?.indicator_reliability?.[cid]?.[iid] ?? (loadNum * loadNum);
-                        const isHigh = loadNum >= 0.708;
-                        return (
-                          <tr key={`${cid}-${iid}`}>
-                            <td>
-                              <div className="construct-label">
-                                <div className="construct-dot" style={{ background: constructPalette[cid] || '#6366f1' }} />
-                                <span className="construct-name">{getConstructName(cid)}</span>
-                              </div>
-                            </td>
-                            <td><strong>{getIndicatorName(iid)}</strong></td>
-                            <td className={isHigh ? 'cell-sig' : 'cell-ns'}>
-                              <div className="cell-value">{fmt(loadNum)}</div>
-                            </td>
-                            <td>{fmt(rel)}</td>
-                            <td>
-                              <span style={{
-                                padding: '2px 8px',
-                                borderRadius: '4px',
-                                fontSize: '11px',
-                                fontWeight: 600,
-                                backgroundColor: isHigh ? '#dcfce7' : (loadNum >= 0.6 ? '#fef3c7' : '#fee2e2'),
-                                color: isHigh ? '#166534' : (loadNum >= 0.6 ? '#92400e' : '#991b1b')
-                              }}>
-                                {isHigh ? 'Established (λ ≥ 0.708)' : (loadNum >= 0.6 ? 'Acceptable' : 'Low (< 0.60)')}
-                              </span>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              )
-            ) : currentTabId === 'outer_weights' ? (
-              getTableMode('outer_weights') === 'matrix' ? (
-                <table className="scientific-table">
-                  <thead>
-                    <tr>
-                      <th>
-                        <TableHeaderToggle
-                          label="Indicator \ Construct"
-                          mode={getTableMode('outer_weights')}
-                          onToggle={(m) => setTableMode('outer_weights', m)}
-                        />
-                      </th>
-                      {resultConstructs.map(c => (
-                        <th key={c}>{getConstructName(c)}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {allIndicators.map(iid => (
-                      <tr key={iid}>
-                        <td><strong>{getIndicatorName(iid)}</strong></td>
-                        {resultConstructs.map(cid => {
-                          const val = plsResults.measurement?.outer_weights?.[cid]?.[iid];
-                          if (val !== undefined && val !== null) {
-                            return (
-                              <td key={cid} className="cell-sig">
-                                <div className="cell-value">{fmt(val)}</div>
-                              </td>
-                            );
-                          }
-                          return <td key={cid} className="cell-empty">—</td>;
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              ) : (
-                <table className="scientific-table">
-                  <thead>
-                    <tr>
-                      <th>
-                        <TableHeaderToggle
-                          label="Construct"
-                          mode={getTableMode('outer_weights')}
-                          onToggle={(m) => setTableMode('outer_weights', m)}
-                        />
-                      </th>
-                      <th>Indicator</th>
-                      <th>Outer Weight (w)</th>
-                      <th>Outer VIF</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {Object.entries(plsResults.measurement?.outer_weights || {}).flatMap(([cid, weights]: [string, any]) =>
-                      Object.entries(weights || {}).map(([iid, val]: [string, any]) => {
-                        const vif = plsResults.measurement?.outer_vif?.[cid]?.[iid];
-                        return (
-                          <tr key={`${cid}-${iid}`}>
-                            <td>
-                              <div className="construct-label">
-                                <div className="construct-dot" style={{ background: constructPalette[cid] || '#6366f1' }} />
-                                <span className="construct-name">{getConstructName(cid)}</span>
-                              </div>
-                            </td>
-                            <td><strong>{getIndicatorName(iid)}</strong></td>
-                            <td className="cell-sig">
-                              <div className="cell-value">{fmt(val)}</div>
-                            </td>
-                            <td>{vif != null ? fmt(vif) : '—'}</td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              )
-            ) : currentTabId === 'r_squared' ? (
-              <table className="scientific-table">
-                <thead>
-                  <tr>
-                    <th>Endogenous Construct</th>
-                    <th>R-Square (R²)</th>
-                    <th>R-Square Adjusted</th>
-                    <th>Variance Explained</th>
-                    <th>Explanatory Power</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {Object.entries(plsResults.structural?.r_squared || {}).map(([cid, val]: [string, any]) => {
-                    const r2 = Number(val);
-                    const r2Adj = Number(plsResults.structural?.r_squared_adj?.[cid] ?? r2);
-                    const power = r2 >= 0.67 ? 'Substantial' : (r2 >= 0.33 ? 'Moderate' : (r2 >= 0.19 ? 'Weak' : 'Very weak'));
-                    return (
-                      <tr key={cid}>
-                        <td>
-                          <div className="construct-label">
-                            <div className="construct-dot" style={{ background: constructPalette[cid] || '#6366f1' }} />
-                            <span className="construct-name">{getConstructName(cid)}</span>
-                          </div>
-                        </td>
-                        <td className="cell-sig">
-                          <div className="cell-value">{fmt(r2)}</div>
-                        </td>
-                        <td>{fmt(r2Adj)}</td>
-                        <td>{fmt(r2 * 100)}%</td>
-                        <td>
-                          <span style={{
-                            padding: '2px 8px',
-                            borderRadius: '4px',
-                            fontSize: '11px',
-                            fontWeight: 600,
-                            backgroundColor: r2 >= 0.33 ? '#dcfce7' : '#fef3c7',
-                            color: r2 >= 0.33 ? '#166534' : '#92400e'
-                          }}>
-                            {power}
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            ) : currentTabId === 'f_squared' ? (
-              getTableMode('f_squared') === 'matrix' ? (
-                <table className="scientific-table">
-                  <thead>
-                    <tr>
-                      <th>
-                        <TableHeaderToggle
-                          label="Predictor \ Target"
-                          mode={getTableMode('f_squared')}
-                          onToggle={(m) => setTableMode('f_squared', m)}
-                        />
-                      </th>
-                      {targetConstructs.map(c => (
-                        <th key={c}>{getConstructName(c)}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {resultConstructs.map(pred => (
-                      <tr key={pred}>
-                        <td>
-                          {renderConstructLabel(pred)}
-                        </td>
-                        {targetConstructs.map(tgt => {
-                          const val = plsResults.structural?.f_squared?.[tgt]?.[pred];
-                          if (val !== undefined && val !== null) {
-                            const f2 = Number(val);
-                            const isHigh = f2 >= 0.15;
-                            return (
-                              <td key={tgt} className={isHigh ? 'cell-sig' : ''}>
-                                <div className="cell-value">{fmt(f2)}</div>
-                              </td>
-                            );
-                          }
-                          return <td key={tgt} className="cell-empty">—</td>;
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              ) : (
-                <table className="scientific-table">
-                  <thead>
-                    <tr>
-                      <th>
-                        <TableHeaderToggle
-                          label="Predictor (From)"
-                          mode={getTableMode('f_squared')}
-                          onToggle={(m) => setTableMode('f_squared', m)}
-                        />
-                      </th>
-                      <th>Target (To)</th>
-                      <th>f² Value</th>
-                      <th>Effect Size Interpretation</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {Object.entries(plsResults.structural?.f_squared || {}).flatMap(([target, preds]: [string, any]) =>
-                      Object.entries(preds || {}).map(([pred, val]: [string, any]) => {
-                        const f2 = Number(val);
-                        const interp = f2 >= 0.35 ? 'Large effect (≥ 0.35)' : (f2 >= 0.15 ? 'Medium effect (≥ 0.15)' : (f2 >= 0.02 ? 'Small effect (≥ 0.02)' : 'Negligible (< 0.02)'));
-                        return (
-                          <tr key={`${pred}->${target}`}>
-                            <td>
-                              {renderConstructLabel(pred)}
-                            </td>
-                            <td>
-                              {renderConstructLabel(target)}
-                            </td>
-                            <td className="cell-sig">
-                              <div className="cell-value">{fmt(f2)}</div>
-                            </td>
-                            <td>
-                              <span style={{
-                                padding: '2px 8px',
-                                borderRadius: '4px',
-                                fontSize: '11px',
-                                fontWeight: 600,
-                                backgroundColor: f2 >= 0.15 ? '#dcfce7' : (f2 >= 0.02 ? '#fef3c7' : '#f1f5f9'),
-                                color: f2 >= 0.15 ? '#166534' : (f2 >= 0.02 ? '#92400e' : '#475569')
-                              }}>
-                                {interp}
-                              </span>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              )) : currentTabId === 'reliability' ? (
-              <table className="scientific-table">
-                <thead>
-                  <tr>
-                    <th>Construct</th>
-                    <th>Cronbach's Alpha (α)</th>
-                    <th>Composite Reliability (CR)</th>
-                    <th>rho_A (ρA)</th>
-                    <th>AVE</th>
-                    <th>Evaluation</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {measurementConstructs.map(cid => {
-                    const rv = plsResults.reliability_and_validity || {};
-                    const construct = (plsResults.latent_variables || []).find((item: any) => item.id === cid);
-                    const formative = String(construct?.type || '').toLowerCase() === 'formative';
-                    const alpha = formative ? null : rv.cronbachs_alpha?.[cid] ?? null;
-                    const cr = formative ? null : rv.composite_reliability?.[cid] ?? null;
-                    const rhoA = formative ? null : rv.rho_a?.[cid] ?? null;
-                    const ave = formative ? null : rv.ave?.[cid] ?? null;
-                    const isGood = cr == null || ave == null ? null : cr >= 0.7 && ave >= 0.5;
-                    return (
-                      <tr key={cid}>
-                        <td>
-                          <div className="construct-label">
-                            <div className="construct-dot" style={{ background: constructPalette[cid] || '#6366f1' }} />
-                            <span className="construct-name">{getConstructName(cid)}</span>
-                          </div>
-                        </td>
-                        <td className={alpha == null ? '' : alpha >= 0.7 ? 'cell-sig' : 'cell-ns'}>{fmt(alpha)}</td>
-                        <td className={cr == null ? '' : cr >= 0.7 ? 'cell-sig' : 'cell-ns'}>{fmt(cr)}</td>
-                        <td>{fmt(rhoA)}</td>
-                        <td className={ave == null ? '' : ave >= 0.5 ? 'cell-sig' : 'cell-ns'}>{fmt(ave)}</td>
-                        <td>
-                          <span style={{
-                            padding: '2px 8px',
-                            borderRadius: '4px',
-                            fontSize: '11px',
-                            fontWeight: 600,
-                            backgroundColor: isGood == null ? 'var(--color-bg-raised)' : isGood ? '#dcfce7' : '#fee2e2',
-                            color: isGood == null ? 'var(--color-text-muted)' : isGood ? '#166534' : '#991b1b'
-                          }}>
-                            {formative ? 'Not applicable to formative constructs' : isGood == null ? 'Not available' : isGood ? 'Meets CR and AVE references' : 'Review model'}
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            ) : ['discriminant', 'discriminant_htmt', 'discriminant_fornell'].includes(currentTabId) ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '28px' }}>
-                {currentTabId !== 'discriminant_fornell' && <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 'var(--radius-md, 8px)', overflow: 'hidden' }}>
-                  <div className="results-table-section-title">Heterotrait--Monotrait Ratio (HTMT)</div>
-                  {getTableMode('htmt') === 'matrix' ? (
-                    <table className="scientific-table">
-                      <thead>
-                        <tr>
-                          <th>
-                            <TableHeaderToggle
-                              label="Construct"
-                              mode={getTableMode('htmt')}
-                              onToggle={(m) => setTableMode('htmt', m)}
-                            />
-                          </th>
-                          {measurementConstructs.map(c => <th key={c}>{getConstructName(c)}</th>)}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {measurementConstructs.map(c1 => (
-                          <tr key={c1}>
-                            <td>
-                              <div className="construct-label">
-                                <div className="construct-dot" style={{ background: constructPalette[c1] || '#6366f1' }} />
-                                <span className="construct-name">{getConstructName(c1)}</span>
-                              </div>
-                            </td>
-                            {measurementConstructs.map(c2 => {
-                              if (c1 === c2) return <td key={c2} className="cell-empty">—</td>;
-                              const htmtVal = plsResults.reliability_and_validity?.htmt?.[c1]?.[c2];
-                              if (htmtVal !== undefined) {
-                                const num = Number(htmtVal);
-                                const ok = num < 0.85;
-                                return (
-                                  <td key={c2} className={ok ? 'cell-sig' : 'cell-ns'}>
-                                    <div className="cell-value">{fmt(num)}</div>
-                                  </td>
-                                );
-                              }
-                              return <td key={c2} className="cell-empty">—</td>;
-                            })}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  ) : (
-                    <table className="scientific-table">
-                      <thead>
-                        <tr>
-                          <th>
-                            <TableHeaderToggle
-                              label="Construct 1"
-                              mode={getTableMode('htmt')}
-                              onToggle={(m) => setTableMode('htmt', m)}
-                            />
-                          </th>
-                          <th>Construct 2</th>
-                          <th>HTMT Ratio</th>
-                          <th>Evaluation</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {measurementConstructs.flatMap((c1, i) =>
-                          measurementConstructs.slice(i + 1).map(c2 => {
-                            const val = plsResults.reliability_and_validity?.htmt?.[c1]?.[c2] ??
-                                        plsResults.reliability_and_validity?.htmt?.[c2]?.[c1];
-                            if (val === undefined || val === null) return null;
-                            const num = Number(val);
-                            const isOk = num < 0.85;
-                            const isAcceptable = num < 0.90;
-                            return (
-                              <tr key={`${c1}-${c2}`}>
-                                <td>
-                                  <div className="construct-label">
-                                    <div className="construct-dot" style={{ background: constructPalette[c1] || '#6366f1' }} />
-                                    <span className="construct-name">{getConstructName(c1)}</span>
-                                  </div>
-                                </td>
-                                <td>
-                                  <div className="construct-label">
-                                    <div className="construct-dot" style={{ background: constructPalette[c2] || '#0ea5e9' }} />
-                                    <span className="construct-name">{getConstructName(c2)}</span>
-                                  </div>
-                                </td>
-                                <td className={isOk ? 'cell-sig' : 'cell-ns'}>
-                                  <div className="cell-value">{fmt(num)}</div>
-                                </td>
-                                <td>
-                                  <span style={{
-                                    padding: '2px 8px',
-                                    borderRadius: '4px',
-                                    fontSize: '11px',
-                                    fontWeight: 600,
-                                    backgroundColor: isOk ? '#dcfce7' : (isAcceptable ? '#fef3c7' : '#fee2e2'),
-                                    color: isOk ? '#166534' : (isAcceptable ? '#92400e' : '#991b1b')
-                                  }}>
-                                    {isOk ? 'Established (< 0.85)' : (isAcceptable ? 'Acceptable (< 0.90)' : 'High (≥ 0.90)')}
-                                  </span>
-                                </td>
-                              </tr>
-                            );
-                          })
-                        ).filter(Boolean)}
-                      </tbody>
-                    </table>
-                  )}
-                </div>}
-
-                {currentTabId === 'discriminant_fornell' && <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 'var(--radius-md, 8px)', overflow: 'hidden' }}>
-                  <div className="results-table-section-title">Fornell--Larcker Criterion</div>
-                  {getTableMode('fornell_larcker') === 'matrix' ? <table className="scientific-table">
-                    <thead>
-                      <tr>
-                        <th><TableHeaderToggle label="Construct" mode={getTableMode('fornell_larcker')} onToggle={(m) => setTableMode('fornell_larcker', m)} /></th>
-                        {measurementConstructs.map(c => <th key={c}>{getConstructName(c)}</th>)}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {measurementConstructs.map(c1 => (
-                        <tr key={c1}>
-                          <td>
-                            <div className="construct-label">
-                              <div className="construct-dot" style={{ background: constructPalette[c1] || '#6366f1' }} />
-                              <span className="construct-name">{getConstructName(c1)}</span>
-                            </div>
-                          </td>
-                          {measurementConstructs.map(c2 => {
-                            const flVal = plsResults.reliability_and_validity?.fornell_larcker?.[c1]?.[c2];
-                            if (flVal !== undefined) {
-                              const isDiag = c1 === c2;
-                              return (
-                                <td key={c2} style={isDiag ? { backgroundColor: '#f1f5f9', fontWeight: 700 } : {}}>
-                                  <div>{fmt(flVal)}</div>
-                                </td>
-                              );
-                            }
-                            return <td key={c2} className="cell-empty">—</td>;
-                          })}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table> : <table className="scientific-table">
-                    <thead><tr><th><TableHeaderToggle label="Construct 1" mode={getTableMode('fornell_larcker')} onToggle={(m) => setTableMode('fornell_larcker', m)} /></th><th>Construct 2</th><th>Correlation</th></tr></thead>
-                    <tbody>{measurementConstructs.flatMap((c1, index) => measurementConstructs.slice(index + 1).map(c2 => {
-                      const value = plsResults.reliability_and_validity?.fornell_larcker?.[c1]?.[c2] ?? plsResults.reliability_and_validity?.fornell_larcker?.[c2]?.[c1];
-                      return <tr key={`${c1}-${c2}`}><td>{getConstructName(c1)}</td><td>{getConstructName(c2)}</td><td>{fmt(value)}</td></tr>;
-                    }))}</tbody>
-                  </table>}
-                </div>}
-              </div>
-            ) : ['collinearity', 'collinearity_inner', 'collinearity_outer'].includes(currentTabId) ? (
-              <CollinearityResults results={plsResults} section={currentTabId === 'collinearity_outer' ? 'outer' : 'inner'} constructName={getConstructName} indicatorName={getIndicatorName} />
-            ) : currentTabId === 'convergent_validity_redundancy' ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <h4 style={{ margin: 0, fontSize: '14px', fontWeight: 600, color: '#1e293b' }}>
-                    Convergent Validity of Formative Constructs (Redundancy Analysis)
-                  </h4>
-                </div>
-                <table className="scientific-table">
-                  <thead>
-                    <tr>
-                      <th>Formative construct</th>
-                      <th>Global item construct</th>
-                      <th>Path coefficient</th>
-                      {plsResults.convergent_validity_redundancy?.some((r: any) => r.bootstrap) && (
-                        <>
-                          <th>Mean</th>
-                          <th>SD</th>
-                          <th>t Value</th>
-                          <th>p Value</th>
-                          <th>95% CI</th>
-                        </>
-                      )}
-                      <th>R² of global item</th>
-                      <th>Threshold</th>
-                      <th>Result</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(plsResults.convergent_validity_redundancy || []).map((row: any, idx: number) => {
-                      const isSupported = row.supported || (row.path_coefficient >= 0.70);
-                      const b = row.bootstrap;
-                      return (
-                        <tr key={idx}>
-                          <td>
-                            <strong>{row.formative_construct}</strong>
-                          </td>
-                          <td>
-                            <strong>{row.global_construct}</strong>
-                          </td>
-                          <td className="cell-sig">
-                            <div className="cell-value">{fmt(row.path_coefficient)}</div>
-                          </td>
-                          {plsResults.convergent_validity_redundancy?.some((r: any) => r.bootstrap) && (
-                            <>
-                              <td>{b ? fmt(b.mean) : '—'}</td>
-                              <td>{b ? fmt(b.se) : '—'}</td>
-                              <td>{b ? fmt(b.t_stat) : '—'}</td>
-                              <td className={b && b.p_value < 0.05 ? 'cell-sig' : ''}>
-                                {b ? fmtP(b.p_value) : '—'}
-                              </td>
-                              <td>
-                                {b && b.ci_low !== undefined ? `[${fmt(b.ci_low)}, ${fmt(b.ci_high)}]` : '—'}
-                              </td>
-                            </>
-                          )}
-                          <td>{fmt(row.r_squared)}</td>
-                          <td>&ge; 0.70</td>
-                          <td>
-                            <span style={{
-                              padding: '3px 10px',
-                              borderRadius: '6px',
-                              fontSize: '11px',
-                              fontWeight: 600,
-                              backgroundColor: isSupported ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.15)',
-                              color: isSupported ? '#15803d' : '#b91c1c',
-                              border: `1px solid ${isSupported ? 'rgba(34, 197, 94, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`
-                            }}>
-                              {row.result || (isSupported ? 'Supported (>= 0.70)' : 'Not supported (< 0.70)')}
-                            </span>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-                <div style={{
-                  padding: '12px 16px',
-                  borderRadius: '8px',
-                  backgroundColor: 'var(--color-bg-base)',
-                  border: '1px solid var(--color-border-subtle)',
-                  fontSize: '12px',
-                  lineHeight: '1.5',
-                  color: 'var(--color-text-secondary)'
-                }}>
-                  <div style={{ fontWeight: 600, marginBottom: '4px', color: 'var(--color-text-primary)' }}>
-                    Assessment Guide (Hair et al., 2022)
-                  </div>
-                  <div>
-                    Hair et al. (2022): path coefficient of at least 0.70 (R² of at least 0.50). If not met, consider adding indicators that cover the domain of the construct.
-                  </div>
-                </div>
-              </div>
-            ) : currentTabId === 'construct_scores' ? (
-              <table className="scientific-table">
-                <thead>
-                  <tr>
-                    <th>Observation #</th>
-                    {resultConstructs.map(c => (
-                      <th key={c}>
-                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                          <span>{getConstructName(c)}</span>
-                          {isInteractionConstruct(c) && (
-                            <span
-                              className="interaction-badge"
-                              style={{
-                                fontSize: '9px',
-                                fontWeight: 600,
-                                padding: '1px 4px',
-                                borderRadius: '3px',
-                                background: 'rgba(236, 72, 153, 0.12)',
-                                color: '#db2777',
-                                textTransform: 'uppercase',
-                              }}
-                            >
-                              interaction
-                            </span>
-                          )}
-                        </div>
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {Array.from({ length: Math.min(25, (plsResults.construct_scores?.[resultConstructs[0]] || []).length) }).map((_, rIdx) => (
-                    <tr key={rIdx}>
-                      <td><strong>Case #{rIdx + 1}</strong></td>
-                      {resultConstructs.map(c => {
-                        const val = plsResults.construct_scores?.[c]?.[rIdx];
-                        return <td key={c}>{fmt(val)}</td>;
-                      })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : ['bootstrap_paths', 'bootstrap_significance', 'bootstrap_loadings'].includes(currentTabId) ? (
-              <BootstrapInference results={plsResults} section={currentTabId === 'bootstrap_loadings' ? 'loadings' : 'paths'} constructName={getConstructName} indicatorName={getIndicatorName} />
-            ) : currentTabId === 'run_details' ? (
-              <RunDetails results={plsResults} />
-            ) : currentTabId === 'model_fit' ? (
-              <ModelFitResults results={plsResults} />
-            ) : null}
-          </div>
-        </div>
+        <div ref={exportTableArea}>{renderResultTables(activeResultTab)}</div>
       </main>
     </div>{/* /app-body */}
   </div>{/* /view-results */}
@@ -5403,10 +4019,24 @@ const ModelEditor = () => {
     onClose={() => setIsBootstrapModalOpen(false)}
   />
 
+  {showPathTemplate && family === 'Path Analysis' && <PathTemplateModal
+    columns={activeDataset?.variables?.map(v => v.name) || []}
+    onClose={() => setShowPathTemplate(false)}
+    onBuild={layout => {
+      if (getModelCanvasState()?.nodes?.length) throw new Error('Path templates require an empty model canvas.');
+      loadModelCanvasState(layout);
+      fitToScreen();
+      setShowPathTemplate(false);
+      window.dispatchEvent(new CustomEvent('canvas-changed'));
+    }}
+  />}
+
   {isAnalysisModalOpen && <AnalysisModal
     isOpen={isAnalysisModalOpen}
     analysisType={analysisModalType}
     initialSettings={plsResults?.settings}
+    comparisonModels={isCbsem ? models.filter(model => model.studyId === effectiveStudyId && model.id !== effectiveModelId && model.type?.toLowerCase().replace(/[^a-z]/g, '') === 'cbsem') : []}
+    diagramLayout={isStandaloneFamily ? getModelCanvasState() : undefined}
     consistent={false}
     projectPath={activeStudy?.path || ''}
     modelId={effectiveModelId || undefined}
@@ -5552,31 +4182,15 @@ const ModelEditor = () => {
     modelName={activeModel?.name || 'model_diagram'}
   />
 
-  <ReportExportModal
-    isOpen={isReportExportModalOpen}
-    onClose={() => { setIsReportExportModalOpen(false); setReportCurrentTableOnly(false); }}
-    currentResultTab={activeResultTab}
-    currentTableOnly={reportCurrentTableOnly}
-    currentSectionTitle={activeResultTab.startsWith('analysis_') ? reportTabDetails.title : reportCurrentTableOnly && activeResultTab.startsWith('moderation::') ? collectVisibleReportTables(document.querySelector('.results-main .table-container'), reportTabDetails.title)[0]?.title : undefined}
-    config={{
-      modelName: activeModel?.name || 'Model',
-      studyName: activeStudy?.name || 'Study',
-      datasetName: activeDataset?.filename || 'Dataset',
-      plsResults,
-      modelSpec: exportModelSpec(),
-      analysisResultsMap,
-      getConstructName,
-      getIndicatorName,
-      svgElement: typeof document !== 'undefined' ? (document.getElementById('model-svg') as unknown as SVGSVGElement) : null,
-      formatNumber: fmt,
-      formatPValue: fmtP,
-      providedSections: activeResultTab.startsWith('analysis_') ? collectVisibleReportTables(document.getElementById('analysis-export-tables'), reportTabDetails.title) : reportCurrentTableOnly && activeResultTab.startsWith('moderation::') ? collectVisibleReportTables(document.querySelector('.results-main .table-container'), reportTabDetails.title) : undefined,
-    }}
-    onSuccessToast={(msg) => {
+  {reportExportConfig && <ReportExportModal
+          isOpen
+          onClose={() => setReportExportConfig(null)}
+          config={reportExportConfig}
+          onSuccessToast={(msg) => {
       setValidationSuccessToast(msg);
       setTimeout(() => setValidationSuccessToast(null), 3000);
     }}
-  />
+  />}
 
   {/* ─── Validation Error Modal ─── */}
   {validationModal && (
@@ -5739,11 +4353,13 @@ const ModelEditor = () => {
 
         <div style={{ padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
           <div>
-            <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: 'var(--color-text-secondary)', marginBottom: '6px' }}>
-              Project / Study
+            <label htmlFor="snapshot-study" style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: 'var(--color-text-secondary)', marginBottom: '6px' }}>
+              Study
             </label>
             <select
-              value={snapshotTargetStudyId}
+              id="snapshot-study"
+              disabled={snapshotStudies.length === 0}
+              value={snapshotTargetStudy?.id ?? ''}
               onChange={(e) => setSnapshotTargetStudyId(e.target.value)}
               style={{
                 width: '100%',
@@ -5757,7 +4373,8 @@ const ModelEditor = () => {
                 boxSizing: 'border-box'
               }}
             >
-              {studies.map(s => (
+              {!snapshotTargetStudy && <option value="">{snapshotStudies.length ? 'Select a study' : 'No studies available'}</option>}
+              {snapshotStudies.map(s => (
                 <option key={s.id} value={s.id}>{s.name}</option>
               ))}
             </select>
@@ -5821,7 +4438,7 @@ const ModelEditor = () => {
             <button
               type="button"
               onClick={handleSaveSnapshot}
-              disabled={isSavingSnapshot || !snapshotName.trim()}
+              disabled={isSavingSnapshot || !snapshotName.trim() || !snapshotTargetStudy}
               style={{
                 padding: '6px 14px',
                 backgroundColor: 'var(--color-accent)',
@@ -5830,8 +4447,8 @@ const ModelEditor = () => {
                 borderRadius: '6px',
                 fontSize: '12px',
                 fontWeight: 500,
-                cursor: isSavingSnapshot || !snapshotName.trim() ? 'not-allowed' : 'pointer',
-                opacity: isSavingSnapshot || !snapshotName.trim() ? 0.6 : 1,
+                cursor: isSavingSnapshot || !snapshotName.trim() || !snapshotTargetStudy ? 'not-allowed' : 'pointer',
+                opacity: isSavingSnapshot || !snapshotName.trim() || !snapshotTargetStudy ? 0.6 : 1,
               }}
             >
               {isSavingSnapshot ? 'Saving...' : 'Save'}

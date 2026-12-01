@@ -213,16 +213,18 @@ fn fixed_score_moderation(
         .map(|construct| construct["id"].as_str().unwrap().to_owned())
         .collect();
     let mut path_matrix = vec![vec![0.0; ids.len()]; ids.len()];
+    let mut successors = vec![Vec::new(); ids.len()];
     let mut paths = Vec::new();
     for (to_index, target) in ids.iter().enumerate() {
         for (from_index, source) in ids.iter().enumerate() {
             if let Some(beta) = result["structural"]["path_coefficients"][target][source].as_f64() {
                 path_matrix[from_index][to_index] = beta;
+                successors[from_index].push(to_index);
                 paths.push(json!({"from": source, "to": target, "beta": beta}));
             }
         }
     }
-    let decomposition = effects::calculate(&path_matrix, &ids);
+    let decomposition = effects::calculate(&path_matrix, &ids, &successors);
     result["structural"]["effects"] = decomposition["effects_summary"].clone();
     result["structural"]["specific_indirect"] = decomposition["specific_indirect"].clone();
     result["effects_decomposition"] = decomposition;
@@ -238,9 +240,10 @@ fn expanded(
     quads: &[Value],
     mods: &[Value],
     fit: bool,
+    retain_intermediates: bool,
 ) -> Result<Value, String> {
     if !mods.is_empty() && quads.is_empty() && !mods.iter().any(|m| m["method"] == "two_stage") {
-        return moderation::product_expanded(columns, rows, base, settings, mods, fit);
+        return moderation::product_expanded(columns, rows, base, settings, mods, fit, retain_intermediates);
     }
     let mut stage1_spec = base.clone();
     moderation::stage1_paths(&mut stage1_spec, mods);
@@ -363,7 +366,7 @@ fn expanded(
         && settings["consistent"] != true
         && settings["weight_column"].is_null()
     {
-        let fixed = fixed_score_moderation(
+        let mut fixed = fixed_score_moderation(
             &stage1,
             &expanded_spec,
             &columns,
@@ -371,11 +374,11 @@ fn expanded(
             &all_scales,
             settings,
         )?;
-        result["structural"] = fixed["structural"].clone();
-        result["effects_decomposition"] = fixed["effects_decomposition"].clone();
-        result["construct_scores"] = fixed["construct_scores"].clone();
-        result["construct_correlations"] = fixed["construct_correlations"].clone();
-        result["paths"] = fixed["paths"].clone();
+        result["structural"] = fixed["structural"].take();
+        result["effects_decomposition"] = fixed["effects_decomposition"].take();
+        result["construct_scores"] = fixed["construct_scores"].take();
+        result["construct_correlations"] = fixed["construct_correlations"].take();
+        result["paths"] = fixed["paths"].take();
         for field in [
             "outer_weights",
             "outer_loadings",
@@ -393,12 +396,12 @@ fn expanded(
     if result.get("construct_scores").is_none() {
         result["construct_scores"] = scores(&result).clone();
     }
-    result["_stage1_results"] = stage1;
     result["_expanded_spec"] = expanded_spec;
-    // The development protocol represents the internal DataFrame by its ordered
-    // columns/rows; the Python oracle checks its full contents in the same form.
-    result["_expanded_df"] = json!({"columns":columns,"rows":rows});
-    result["_quad_scales"] = Value::Object(scales);
+    if retain_intermediates {
+        result["_stage1_results"] = stage1;
+        result["_expanded_df"] = json!({"columns":columns,"rows":rows});
+        result["_quad_scales"] = Value::Object(scales);
+    }
     Ok(result)
 }
 
@@ -450,6 +453,7 @@ fn run_impl(
         &quads,
         &mods,
         compute_fit,
+        !bootstrap_replicate,
     )?;
     if !mods.is_empty() {
         let mut f2 = serde_json::Map::new();
@@ -460,7 +464,7 @@ fn run_impl(
                 .filter(|v| v["id"] != m["id"])
                 .cloned()
                 .collect();
-            let excluded = expanded(&columns, &rows, &spec, &settings, &quads, &others, false)?;
+            let excluded = expanded(&columns, &rows, &spec, &settings, &quads, &others, false, false)?;
             f2.insert(
                 m["interaction_term"].as_str().unwrap().into(),
                 nonlinear::effect_size(
@@ -490,7 +494,7 @@ fn run_impl(
             model::numeric(&result["_stage1_results"]["structural"]["r_squared"][target])
         } else {
             model::numeric(
-                &expanded(&columns, &rows, &spec, &settings, &others, &mods, false)?["structural"]
+                &expanded(&columns, &rows, &spec, &settings, &others, &mods, false, false)?["structural"]
                     ["r_squared"][target],
             )
         };

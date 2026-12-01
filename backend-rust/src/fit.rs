@@ -33,7 +33,7 @@ fn corr_value(correlations: &Value, a: &str, b: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
-pub fn plsc(original: Value, spec: &Value, n: usize) -> Result<Value, String> {
+pub fn plsc(original: Value, spec: &Value, n: usize, weighted: bool) -> Result<Value, String> {
     let parsed = model::parse(spec)?;
     let blocks = &parsed.blocks;
     let ids: Vec<_> = blocks.iter().map(|b| b.id.clone()).collect();
@@ -54,7 +54,10 @@ pub fn plsc(original: Value, spec: &Value, n: usize) -> Result<Value, String> {
                     ));
                     1.0
                 }
-                _ => 1.0,
+                _ => {
+                    warnings.push(format!("Construct '{}' has unavailable or nonpositive rho_A; no reliability correction was applied.", b.id));
+                    1.0
+                },
             }
         };
         factors.insert(b.id.clone(), json!(factor));
@@ -67,8 +70,9 @@ pub fn plsc(original: Value, spec: &Value, n: usize) -> Result<Value, String> {
                 let denominator = (number(&factors[&ids[i]]) * number(&factors[&ids[j]]))
                     .sqrt()
                     .max(1e-6);
-                consistent[i][j] =
-                    (corr_value(correlations, &ids[i], &ids[j]) / denominator).clamp(-1.0, 1.0);
+                let corrected = corr_value(correlations, &ids[i], &ids[j]) / denominator;
+                if corrected.abs() > 1.0 && i < j { warnings.push(format!("Disattenuated correlation between '{}' and '{}' exceeds one and was capped.", ids[i], ids[j])); }
+                consistent[i][j] = corrected.clamp(-1.0, 1.0);
             }
         }
     }
@@ -128,6 +132,7 @@ pub fn plsc(original: Value, spec: &Value, n: usize) -> Result<Value, String> {
     let mut r2 = Map::new();
     let mut adjusted = Map::new();
     let mut path_matrix = vec![vec![0.0; ids.len()]; ids.len()];
+    let mut successors = vec![Vec::new(); ids.len()];
     for (target, preds) in targets {
         let target_index = ids
             .iter()
@@ -151,7 +156,7 @@ pub fn plsc(original: Value, spec: &Value, n: usize) -> Result<Value, String> {
             .collect();
         let beta = linalg::pseudoinverse(&pp, 1e-15)
             .map(|pinv| matrix::multiply(&pinv, &py))
-            .unwrap_or_else(|_| vec![vec![0.0]; preds.len()]);
+            .map_err(|error| format!("PLSc path estimation failed for {target}: {error}"))?;
         let explained = beta
             .iter()
             .zip(&py)
@@ -162,13 +167,16 @@ pub fn plsc(original: Value, spec: &Value, n: usize) -> Result<Value, String> {
             let value = beta[i][0];
             coefficients[&target][id] = json!(value);
             path_matrix[indices[i]][target_index] = value;
+            successors[indices[i]].push(target_index);
         }
-        let adj = 1.0
-            - (1.0 - explained) * (n - 1) as f64 / n.saturating_sub(preds.len() + 1).max(1) as f64;
+        let adj = if n > preds.len() + 1 && !weighted {
+            Some(1.0 - (1.0 - explained) * (n - 1) as f64 / (n - preds.len() - 1) as f64)
+        } else { None };
         r2.insert(target.clone(), rounded(explained));
-        adjusted.insert(target, rounded(adj));
+        adjusted.insert(target, json!(adj));
     }
-    let decomposition = effects::calculate(&path_matrix, &ids);
+    for targets in &mut successors { targets.sort_unstable(); }
+    let decomposition = effects::calculate(&path_matrix, &ids, &successors);
     let corr: Map<String, Value> = ids
         .iter()
         .enumerate()
@@ -195,21 +203,17 @@ pub fn plsc(original: Value, spec: &Value, n: usize) -> Result<Value, String> {
     )
 }
 
-fn discrepancy(s: &[Vec<f64>], sigma: &[Vec<f64>]) -> (f64, f64, f64) {
+fn discrepancy(s: &[Vec<f64>], sigma: &[Vec<f64>]) -> (f64, f64, Option<f64>) {
     let squared: Vec<_> = (0..s.len())
         .flat_map(|i| (i..s.len()).map(move |j| (s[i][j] - sigma[i][j]).powi(2)))
         .collect();
     let total = stats::numpy_sum(&squared);
     let dg = linalg::pseudoinverse(s, 1e-15)
         .and_then(|p| linalg::eigenvalues_real(&matrix::multiply(&p, sigma)))
-        .map(|e| {
-            0.5 * e
-                .into_iter()
-                .filter(|v| *v > 1e-9)
-                .map(|v| v.ln().powi(2))
-                .sum::<f64>()
-        })
-        .unwrap_or(0.0);
+        .ok()
+        .and_then(|e| if e.iter().all(|v| v.is_finite() && *v > 1e-9) {
+            Some(0.5 * e.into_iter().map(|v| v.ln().powi(2)).sum::<f64>())
+        } else { None });
     ((total / squared.len() as f64).sqrt(), 0.5 * total, dg)
 }
 
@@ -317,7 +321,7 @@ pub fn evaluate(
             }
             implied
         })
-        .unwrap_or_else(|_| rc.clone());
+        .map_err(|error| format!("Model fit calculation failed: {error}"))?;
     let mut saturated = s.clone();
     let mut sigma_est = s.clone();
     for i in 0..count {
@@ -422,9 +426,27 @@ pub fn evaluate(
         json!({"gof":rounded((a*r).sqrt()),"mean_communality":rounded(a),"mean_r2":rounded(r),"note":"Not recommended as a model fit criterion: Tenenhaus GoF cannot distinguish valid from invalid models (Henseler & Sarstedt, 2013)."})
     };
     Ok(
-        json!({"saturated_model":{"srmr":rounded(sat.0),"srmr_ok":threshold(sat.0,0.08),"d_uls":rounded(sat.1),"d_g":rounded(sat.2)},
-        "estimated_model":{"srmr":rounded(est.0),"srmr_ok":threshold(est.0,0.08),"d_uls":rounded(est.1),"d_g":rounded(est.2)},
+        json!({"saturated_model":{"srmr":rounded(sat.0),"srmr_ok":threshold(sat.0,0.08),"d_uls":rounded(sat.1),"d_g":sat.2.map(rounded)},
+        "estimated_model":{"srmr":rounded(est.0),"srmr_ok":threshold(est.0,0.08),"d_uls":rounded(est.1),"d_g":est.2.map(rounded)},
         "rms_theta":rounded(rms),"rms_theta_ok":threshold(rms,0.12),"gof":gof,"thresholds":{"srmr":0.08,"rms_theta":0.12},
         "notes":["SRMR < 0.08 indicates acceptable model fit (Hu & Bentler 1999; Hair et al. 2017).","RMS_theta < 0.12 indicates good outer model residual covariance (Lohmöller 1989).",gof["note"]]}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::discrepancy;
+
+    #[test]
+    fn geodesic_discrepancy_requires_positive_eigenvalues() {
+        let identity = vec![vec![1.0, 0.0], vec![0.0, 1.0]];
+        let (_, _, dg) = discrepancy(&identity, &identity);
+        assert!(dg.unwrap().abs() < 1e-12);
+        let positive = vec![vec![2.0, 0.0], vec![0.0, 0.5]];
+        let (_, _, dg) = discrepancy(&identity, &positive);
+        assert!((dg.unwrap() - 2.0_f64.ln().powi(2)).abs() < 1e-12);
+        let singular = vec![vec![1.0, 0.0], vec![0.0, 0.0]];
+        let (_, _, dg) = discrepancy(&identity, &singular);
+        assert!(dg.is_none());
+    }
 }

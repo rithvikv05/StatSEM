@@ -1,3 +1,4 @@
+import type { StructuralAnalysis } from './model-families';
 import { getCachedTokenString } from './license';
 import { invoke } from '@tauri-apps/api/core';
 import { DEFAULT_DECIMAL_DIGITS, normalizeDecimalDigits } from './number-format';
@@ -131,6 +132,7 @@ export const api = {
     return result;
   },
   async openExternalUrl(url: string): Promise<void> {
+    if (!/^(?:https?:\/\/|mailto:)/i.test(url) || /[\u0000-\u001f\u007f]/.test(url)) return;
     if ('__TAURI_INTERNALS__' in window) {
       try {
         await invoke('open_url', { url });
@@ -742,6 +744,7 @@ export const api = {
           project_path: projectPath,
           spec: spec || undefined,
           n_boot: options?.n_boot || 500,
+          include_raw_samples: false,
           consistent: options?.consistent ?? false,
           seed: options?.seed !== undefined ? options.seed : 42,
           mode: options?.mode,
@@ -1339,9 +1342,44 @@ export const api = {
     } catch (err: any) { return { error: err?.message || 'Failed to run PCA' }; }
   },
 
-  async predictionComparison(data: { projectPath: string; datasetId: string; snapshotIds: string[]; folds: number; repetitions: number; antecedents: 'direct' | 'early'; seed: number; resamples: number }): Promise<any> {
+  async saveGscaScoreDataset(projectPath: string, modelId?: string): Promise<{ error?: string; dataset_id?: string; dataset_name?: string; columns?: string[]; rows?: unknown[][] }> {
+    const response = await fetch(`${API_BASE}/project/save-gsca-score-dataset`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project_path: projectPath, model_id: modelId || 'default' }),
+    });
+    return response.json();
+  },
+
+  async analyzeStructural(data: { projectPath: string; modelId: string; datasetId: string; spec: ModelSpec; diagramLayout?: unknown; type: StructuralAnalysis; settings: Record<string, unknown>; options: Record<string, unknown> }): Promise<{ error?: string; results?: unknown }> {
+    const response = await fetch(`${API_BASE}/analysis/${data.type.replaceAll('_', '-')}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project_path: data.projectPath, model_id: data.modelId, dataset_id: data.datasetId,
+        spec: data.spec, diagram_layout: data.diagramLayout, settings: data.settings, options: data.options }),
+    });
+    return response.json();
+  },
+
+  async analyzeCbsem(data: { projectPath: string; modelId: string; datasetId?: string; spec?: ModelSpec; type: 'cbsem' | 'cbsem_bootstrap' | 'cbsem_mga' | 'cbsem_invariance' | 'cbsem_comparison' | 'cbsem_mga_comparison' | 'cbsem_pca'; diagramLayout?: unknown; settings: { missing_treatment: 'listwise' | 'none'; correlate_exogenous: boolean; max_iterations: number; gradient_tolerance: number; objective_tolerance: number }; options: { group_column?: string; other_model_id?: string; samples?: number; seed?: number; interval?: string } }): Promise<{ error?: string; results?: unknown }> {
+    const route = data.type.replaceAll('_', '-');
+    const response = await fetch(`${API_BASE}/analysis/${route}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project_path: data.projectPath, model_id: data.modelId, dataset_id: data.datasetId, spec: data.spec, diagram_layout: data.diagramLayout, settings: data.settings, options: data.options }),
+    });
+    return response.json();
+  },
+
+  async analyzePrototype(data: { projectPath: string; modelId: string; datasetId?: string; spec?: ModelSpec; columns?: string[]; rows?: unknown[][]; type: 'ordinal_pls' | 'ordinal_bootstrap' | 'experimental_fimix' | 'experimental_pos'; ordinalColumns?: string[]; options?: Record<string, number> }): Promise<any> {
     try {
-      const response = await fetch(`${API_BASE}/analysis/compare-prediction`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project_path: data.projectPath, dataset_id: data.datasetId, snapshot_ids: data.snapshotIds, options: { k_folds: data.folds, repetitions: data.repetitions, antecedents: data.antecedents, seed: data.seed, cvpat_resamples: data.resamples } }) });
+      const route = data.type.replaceAll('_', '-');
+      const response = await fetch(`${API_BASE}/analysis/${route}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project_path: data.projectPath, model_id: data.modelId, dataset_id: data.datasetId, spec: data.spec, columns: data.columns, rows: data.rows, settings: { missing_treatment: 'listwise' }, ordinal_columns: data.ordinalColumns, options: data.options }) });
+      return await response.json();
+    } catch (error: any) { return { error: error?.message || 'Experimental analysis failed' }; }
+  },
+
+  async predictionComparison(data: { projectPath: string; datasetId: string; snapshotIds: string[]; folds: number; repetitions: number; antecedents: 'direct' | 'early'; seed: number; resamples: number; missingTreatment: 'none' | 'listwise' }): Promise<any> {
+    try {
+      const response = await fetch(`${API_BASE}/analysis/compare-prediction`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project_path: data.projectPath, dataset_id: data.datasetId, snapshot_ids: data.snapshotIds, settings: { missing_treatment: data.missingTreatment }, options: { k_folds: data.folds, repetitions: data.repetitions, antecedents: data.antecedents, seed: data.seed, cvpat_resamples: data.resamples } }) });
       return await response.json();
     } catch (error: any) { return { error: error?.message || 'Prediction comparison failed' }; }
   },

@@ -113,6 +113,18 @@ fn run_inner(
         .map(model::numeric)
         .filter(|v| !v.is_nan())
         .collect();
+    let input_weights: Option<Vec<f64>> = match &settings["weight_column"] {
+        Value::Null => None,
+        Value::String(column) => {
+            let index = columns.iter().position(|c| c == column).ok_or("Weight variable is not in the dataset")?;
+            let weights: Vec<f64> = rows.iter().map(|row| model::numeric(&row[index])).collect();
+            if weights.iter().any(|w| !w.is_finite() || *w <= 0.0) || !weights.iter().sum::<f64>().is_finite() {
+                return Err("Observation weights must be finite, positive numbers".into());
+            }
+            Some(weights)
+        }
+        _ => return Err("Weight column must be a column name or null".into()),
+    };
     let mut numeric: Vec<Vec<f64>> = rows
         .iter()
         .map(|r| {
@@ -129,17 +141,23 @@ fn run_inner(
                 .collect()
         })
         .collect();
+    for (j, column) in required.iter().enumerate() {
+        if numeric.iter().any(|row| row[j].is_infinite()) {
+            return Err(format!("Indicator column '{column}' contains infinite values."));
+        }
+        if numeric.iter().all(|row| row[j].is_nan()) {
+            return Err(format!("Indicator column '{column}' has no observed values."));
+        }
+    }
     if settings["missing_treatment"] == "none" && numeric.iter().flatten().any(|v| v.is_nan()) {
         return Err("Missing values found in model indicators; choose a missing-data treatment or provide complete data.".into());
     }
     if settings["missing_treatment"] != "listwise" && settings["missing_treatment"] != "none" {
         for j in 0..required.len() {
-            let observed: Vec<_> = numeric
-                .iter()
-                .map(|r| r[j])
-                .filter(|v| !v.is_nan())
-                .collect();
-            let mean = stats::mean(&observed, None);
+            let observed: Vec<_> = numeric.iter().enumerate().filter(|(_, r)| !r[j].is_nan()).collect();
+            let values: Vec<_> = observed.iter().map(|(_, r)| r[j]).collect();
+            let weights = input_weights.as_ref().map(|w| observed.iter().map(|(i, _)| w[*i]).collect::<Vec<_>>());
+            let mean = stats::mean(&values, weights.as_deref());
             if !mean.is_nan() {
                 for row in &mut numeric {
                     if row[j].is_nan() {
@@ -162,28 +180,18 @@ fn run_inner(
             "Insufficient valid data rows ({n}) for PLS-SEM estimation."
         ));
     }
-    let weights = settings["weight_column"]
-        .as_str()
-        .and_then(|col| columns.iter().position(|c| c == col))
-        .map(|j| {
-            let raw: Vec<_> = retained
-                .iter()
-                .map(|&i| {
-                    let w = model::numeric(&rows[i][j]);
-                    if w.is_nan() {
-                        1.0
-                    } else {
-                        w
-                    }
-                })
-                .collect();
+    let weights = input_weights.as_ref().map(|input| {
+            let raw: Vec<_> = retained.iter().map(|&i| input[i]).collect();
             let mean = stats::mean(&raw, None);
-            if mean > 0.0 {
-                raw.iter().map(|v| v / mean).collect()
-            } else {
-                vec![1.0; n]
-            }
+            raw.iter().map(|v| v / mean).collect()
         });
+    for (j, column) in required.iter().enumerate() {
+        let values: Vec<_> = prepared.iter().map(|row| row[j]).collect();
+        let sd = stats::std(&values, weights.as_deref(), 0);
+        if !sd.is_finite() || sd == 0.0 {
+            return Err(format!("Indicator column '{column}' is constant or has invalid variance."));
+        }
+    }
     for block in &mut parsed.blocks {
         let indices: Vec<_> = block
             .indicators
@@ -220,7 +228,7 @@ fn run_inner(
     let has_weights = weights.is_some();
     let mut result = pls::estimate(parsed.blocks.clone(), parsed.paths.clone(), cfg, weights)?;
     if settings["consistent"] == true {
-        result = fit::plsc(result, &spec, n)?;
+        result = fit::plsc(result, &spec, n, has_weights)?;
     }
     if compute_fit {
         result["fit"] = if has_weights {

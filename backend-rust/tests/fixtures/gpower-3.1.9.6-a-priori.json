@@ -1,0 +1,175 @@
+{
+  "reference": "G*Power 3.1.9.6 for macOS x86-64, values transcribed from the Output parameters panel",
+  "cases": [
+    {
+      "input": {
+        "test": "point_biserial",
+        "analysis_type": "a_priori",
+        "tails": "one",
+        "effect_size": 0.3,
+        "alpha": 0.05,
+        "power": 0.95
+      },
+      "gpower": {
+        "noncentrality_shift": 3.3133098,
+        "critical_t": 1.6589535,
+        "df2": 109.0,
+        "sample_size": 111.0,
+        "achieved_power": 0.9503016
+      }
+    },
+    {
+      "input": {
+        "test": "point_biserial",
+        "analysis_type": "a_priori",
+        "tails": "one",
+        "effect_size": 0.25,
+        "alpha": 0.001,
+        "power": 0.8
+      },
+      "gpower": {
+        "noncentrality_shift": 3.9749214,
+        "critical_t": 3.1252731,
+        "df2": 235.0,
+        "sample_size": 237.0,
+        "achieved_power": 0.8007378
+      }
+    },
+    {
+      "input": {
+        "test": "point_biserial",
+        "analysis_type": "a_priori",
+        "tails": "one",
+        "effect_size": 0.65,
+        "alpha": 0.025,
+        "power": 0.9
+      },
+      "gpower": {
+        "noncentrality_shift": 3.5266456,
+        "critical_t": 2.1314495,
+        "df2": 15.0,
+        "sample_size": 17.0,
+        "achieved_power": 0.9087963
+      }
+    },
+    {
+      "input": {
+        "test": "point_biserial",
+        "analysis_type": "a_priori",
+        "tails": "one",
+        "effect_size": 0.08,
+        "alpha": 0.0001,
+        "power": 0.95
+      },
+      "gpower": {
+        "noncentrality_shift": 5.3682432,
+        "critical_t": 3.7221022,
+        "df2": 4472.0,
+        "sample_size": 4474.0,
+        "achieved_power": 0.9500229
+      }
+    },
+    {
+      "input": {
+        "test": "paired_t",
+        "analysis_type": "a_priori",
+        "tails": "one",
+        "effect_size": 0.4,
+        "alpha": 0.05,
+        "power": 0.85
+      },
+      "gpower": {
+        "noncentrality_shift": 2.7422618,
+        "critical_t": 1.6786604,
+        "df2": 46.0,
+        "sample_size": 47.0,
+        "achieved_power": 0.8546791
+      }
+    },
+    {
+      "input": {
+        "test": "paired_t",
+        "analysis_type": "a_priori",
+        "tails": "one",
+        "effect_size": 0.2,
+        "alpha": 0.001,
+        "power": 0.9
+      },
+      "gpower": {
+        "noncentrality_shift": 4.3954522,
+        "critical_t": 3.1072264,
+        "df2": 482.0,
+        "sample_size": 483.0,
+        "achieved_power": 0.9003285
+      }
+    },
+    {
+      "input": {
+        "test": "paired_t",
+        "analysis_type": "a_priori",
+        "tails": "one",
+        "effect_size": 0.8,
+        "alpha": 0.025,
+        "power": 0.8
+      },
+      "gpower": {
+        "noncentrality_shift": 3.0983867,
+        "critical_t": 2.1447867,
+        "df2": 14.0,
+        "sample_size": 15.0,
+        "achieved_power": 0.82131
+      }
+    },
+    {
+      "input": {
+        "test": "one_sample_t",
+        "analysis_type": "a_priori",
+        "tails": "one",
+        "effect_size": 0.5,
+        "alpha": 0.05,
+        "power": 0.95
+      },
+      "gpower": {
+        "noncentrality_shift": 3.354102,
+        "critical_t": 1.68023,
+        "df2": 44.0,
+        "sample_size": 45.0,
+        "achieved_power": 0.95124
+      }
+    },
+    {
+      "input": {
+        "test": "one_sample_t",
+        "analysis_type": "a_priori",
+        "tails": "one",
+        "effect_size": 0.15,
+        "alpha": 0.001,
+        "power": 0.9
+      },
+      "gpower": {
+        "noncentrality_shift": 4.3860575,
+        "critical_t": 3.0998028,
+        "df2": 854.0,
+        "sample_size": 855.0,
+        "achieved_power": 0.9003514
+      }
+    },
+    {
+      "input": {
+        "test": "one_sample_t",
+        "analysis_type": "a_priori",
+        "tails": "one",
+        "effect_size": 0.7,
+        "alpha": 0.025,
+        "power": 0.8
+      },
+      "gpower": {
+        "noncentrality_shift": 3.0512293,
+        "critical_t": 2.100922,
+        "df2": 18.0,
+        "sample_size": 19.0,
+        "achieved_power": 0.8225467
+      }
+    }
+  ]
+}

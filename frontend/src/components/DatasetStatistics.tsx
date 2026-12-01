@@ -3,6 +3,14 @@ import { createPortal } from 'react-dom';
 import type { ParsedDataset } from '../utils/dataset-parser';
 import { api } from '../utils/api';
 import { formatNumber, formatPValue } from '../utils/number-format';
+import { ReportExportModal } from './ReportExportModal';
+import { exportResultFile, type ReportConfig } from '../utils/reportGenerator';
+import { collectVisibleReportTables, copyAllTablesFromContainer } from '../utils/tableExport';
+
+const testLabels: Record<string, string> = {
+  welch: 'Independent t-test (Welch)', paired: 'Paired t-test', anova: 'ANOVA',
+  ancova: 'ANCOVA', manova: 'MANOVA', mancova: 'MANCOVA',
+};
 
 const VariablePicker: React.FC<{ label: string; selected: number[]; options: Array<{ name: string; index: number }>; onChange: (values: number[]) => void }> = ({ label, selected, options, onChange }) => {
   const available = options.filter(option => !selected.includes(option.index));
@@ -60,7 +68,7 @@ async function fingerprint(dataset: ParsedDataset, columns: number[]): Promise<s
 }
 
 type SavedRun = { id: string; data: { test: string; result: any; levels: string[]; levels2?: string[]; outcomeNames?: string[]; factorNames?: string[]; columns: number[]; signature: string; description: string }; created_at: string };
-export const DatasetStatistics: React.FC<{ dataset: ParsedDataset; projectPath?: string }> = ({ dataset, projectPath }) => {
+export const DatasetStatistics: React.FC<{ dataset: ParsedDataset; projectPath?: string; studyName?: string }> = ({ dataset, projectPath, studyName }) => {
   const variables = dataset.variables;
   const numericColumns = variables.map((v, i) => ({ ...v, index: i })).filter(v => v.type === 'numeric');
   const [view, setView] = useState<'normality' | 'tests'>('normality');
@@ -84,6 +92,8 @@ export const DatasetStatistics: React.FC<{ dataset: ParsedDataset; projectPath?:
   const [selectedRun, setSelectedRun] = useState('');
   const [savedStatus, setSavedStatus] = useState('');
   const [savedStale, setSavedStale] = useState<boolean | null>(null);
+  const [reportConfig, setReportConfig] = useState<ReportConfig | null>(null);
+  const reportContent = useRef<HTMLDivElement>(null);
   const runVersion = useRef(0);
   const levels = useMemo(() => {
     const found = new Set<string>();
@@ -195,6 +205,15 @@ export const DatasetStatistics: React.FC<{ dataset: ParsedDataset; projectPath?:
   };
   const display = saved?.data.test !== 'normality' && saved ? saved.data.result : result;
   const displayTest = saved?.data.test ?? test;
+  const analysis = view === 'normality' ? 'Normality assessment' : testLabels[displayTest] ?? 'Group test';
+  const resultDescription = saved?.data.description ?? (view === 'normality'
+    ? variables[outcome]?.name
+    : [variables[outcome]?.name, ...(displayTest === 'paired' ? [variables[second]?.name] : [
+        ...(['manova', 'mancova'].includes(displayTest) ? extraOutcomes.map(index => variables[index]?.name) : []),
+        variables[group]?.name, ...(group2 === null ? [] : [variables[group2]?.name]),
+        ...(['ancova', 'mancova'].includes(displayTest) ? covariates.map(index => variables[index]?.name) : []),
+        ...(displayTest === 'welch' ? [`${a} vs ${b}`] : []),
+      ])].filter(Boolean).join(' · '));
   const displayLevels = saved?.data.levels ?? levels;
   const displayLevels2 = saved?.data.levels2 ?? levels2;
   const displayOutcomes = saved?.data.outcomeNames ?? [outcome, ...(['manova', 'mancova'].includes(test) ? extraOutcomes : [])].map(index => variables[index]?.name);
@@ -230,6 +249,41 @@ export const DatasetStatistics: React.FC<{ dataset: ParsedDataset; projectPath?:
     if (data.histogram) output.push({ name: 'Distribution tests', rows: [['Test', 'Statistic', 'p-value'], ['Shapiro–Wilk', data.shapiro_wilk?.statistic ?? '', data.shapiro_wilk?.p_value ?? ''], ['K–S (Lilliefors)', data.lilliefors?.statistic ?? '', data.lilliefors?.p_value ?? ''], ['Jarque–Bera', data.statistic ?? '', data.p_value ?? '']] });
     return output;
   };
+  const exportPublishedTables = async (action: 'copy' | 'html' | 'report') => {
+    const content = reportContent.current;
+    const sections = collectVisibleReportTables(content, analysis);
+    if (!content || sections.length === 0) return;
+    if (action === 'copy') {
+      const copied = await copyAllTablesFromContainer(content, [analysis, resultDescription].filter(Boolean).join(' · '));
+      setSavedStatus(copied.success ? `Copied ${copied.tableCount} ${copied.tableCount === 1 ? 'table' : 'tables'}` : 'Could not copy the tables.');
+      return;
+    }
+    const data = view === 'normality' ? normality : display;
+    const note = saved && savedStale !== false
+      ? savedStale ? 'The source dataset has changed since this calculation.' : 'The source dataset has not yet been verified against this saved calculation.'
+      : undefined;
+    const config: ReportConfig = {
+      modelName: resultDescription || dataset.filename,
+      reportTitle: 'Dataset statistics',
+      calculationName: analysis,
+      studyName,
+      datasetName: dataset.filename,
+      subjectLabel: 'Variables',
+      plsResults: { sample_size: data.n ?? (Number.isFinite(data.n_a) && Number.isFinite(data.n_b)
+        ? displayTest === 'paired' ? data.n_a : data.n_a + data.n_b : undefined) },
+      includeDiagram: false,
+      providedSections: sections.map((section, index) => ({ ...section, group: analysis, subtitle: [index === 0 ? note : undefined, section.subtitle].filter(Boolean).join(' ') || undefined })),
+    };
+    if (action === 'report') {
+      setReportConfig(config);
+    } else {
+      try {
+        if (await exportResultFile(config, 'html')) setSavedStatus('HTML report exported');
+      } catch (err) {
+        setSavedStatus(err instanceof Error ? err.message : 'Could not export the HTML report.');
+      }
+    }
+  };
   const exportData = async (format: 'csv' | 'xlsx') => {
     const data = view === 'normality' ? normality : display;
     if (!data) return;
@@ -256,10 +310,14 @@ export const DatasetStatistics: React.FC<{ dataset: ParsedDataset; projectPath?:
     <div className="dataset-statistics__controls">
       {savedRuns.some(item => view === 'normality' ? item.data.test === 'normality' : item.data.test !== 'normality') && <label>Saved results<select value={selectedRun} onChange={e => setSelectedRun(e.target.value)}><option value="">Current calculation</option>{savedRuns.filter(item => view === 'normality' ? item.data.test === 'normality' : item.data.test !== 'normality').map(item => <option key={item.id} value={item.id}>{item.data.description} · {new Date(item.created_at).toLocaleString()}</option>)}</select></label>}
       {view === 'normality' && !saved && normality && <button type="button" className="results-tool-btn" onClick={() => void saveNormality()}>Save assessment</button>}
-      {(view === 'normality' ? normality : display) && <><button type="button" className="results-tool-btn" onClick={() => void exportData('csv')}>Export CSV</button><button type="button" className="results-tool-btn" onClick={() => void exportData('xlsx')}>Export Excel</button></>}
+      {(view === 'normality' ? normality : display) && <>
+        <button type="button" className="results-tool-btn" onClick={() => void exportPublishedTables('copy')}>Copy tables</button>
+        <button type="button" className="results-tool-btn" onClick={() => void exportPublishedTables('html')}>Export HTML</button>
+        <button type="button" className="results-tool-btn" onClick={() => void exportPublishedTables('report')}>Export report</button>
+        <button type="button" className="results-tool-btn" onClick={() => void exportData('csv')}>Export CSV</button><button type="button" className="results-tool-btn" onClick={() => void exportData('xlsx')}>Export Excel</button></>}
     </div>
     <div className="dataset-statistics__controls">
-      {view === 'tests' && <label>Test<select value={test} onChange={e => { setTest(e.target.value); setGroup2(null); setSelectedRun(''); setResult(null); }}><option value="welch">Independent t-test (Welch)</option><option value="paired">Paired t-test</option><option value="anova">ANOVA</option><option value="ancova">ANCOVA</option><option value="manova">MANOVA</option><option value="mancova">MANCOVA</option></select></label>}
+      {view === 'tests' && <label>Test<select value={test} onChange={e => { setTest(e.target.value); setGroup2(null); setSelectedRun(''); setResult(null); }}>{Object.entries(testLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>}
       <label>{view === 'normality' ? 'Variable' : 'Outcome'}{selector(outcome, setOutcome)}</label>
       {view === 'tests' && (test === 'paired'
         ? <label>Paired variable{selector(second, setSecond)}</label>
@@ -278,16 +336,17 @@ export const DatasetStatistics: React.FC<{ dataset: ParsedDataset; projectPath?:
     {saved && <p className="dataset-statistics__note">{saved.data.description} · {savedStale === null ? 'Checking dataset…' : savedStale ? 'The data used for this result has changed. Recalculate for current data.' : 'Data matches this saved result.'}</p>}
     {view === 'normality' && <p className="dataset-statistics__note">{normalityProgress < numericColumns.length ? `Assessing variables: ${normalityProgress} of ${numericColumns.length}` : `Assessed ${normalityProgress} numeric variables`}</p>}
     {view === 'normality' && normalityError && <p className="dataset-statistics__note" role="alert">{normalityError}</p>}
+    <div ref={reportContent}>
     {view === 'normality' && normality && <>
-      <p className="dataset-statistics__note">Skewness and excess kurtosis describe shape. Normality tests are sensitive to sample size and ties; inspect the plots alongside the test results.</p>
-      <table className="dataset-table"><thead><tr><th>Observations</th><th>Mean</th><th>SD</th><th>Skewness</th><th>Excess kurtosis</th></tr></thead><tbody><tr><td>{normality.n}</td><td>{fmt(normality.mean)}</td><td>{fmt(normality.sd)}</td><td>{fmt(normality.skewness)}</td><td>{fmt(normality.excess_kurtosis)}</td></tr></tbody></table>
+      <p className="dataset-statistics__note" data-report-note>Skewness and excess kurtosis describe shape. Normality tests are sensitive to sample size and ties; inspect the plots alongside the test results.</p>
+      <table className="dataset-table" data-report-title="Descriptive statistics"><thead><tr><th>Observations</th><th>Mean</th><th>SD</th><th>Skewness</th><th>Excess kurtosis</th></tr></thead><tbody><tr><td>{normality.n}</td><td>{fmt(normality.mean)}</td><td>{fmt(normality.sd)}</td><td>{fmt(normality.skewness)}</td><td>{fmt(normality.excess_kurtosis)}</td></tr></tbody></table>
       <h3>Normality tests</h3>
       <table className="dataset-table"><thead><tr><th>Test</th><th>Statistic</th><th>p-value</th></tr></thead><tbody>
         <tr><td>Shapiro–Wilk</td><td>{fmt(normality.shapiro_wilk?.statistic)}</td><td>{pval(normality.shapiro_wilk?.p_value)}</td></tr>
         <tr><td>Kolmogorov–Smirnov (Lilliefors)</td><td>{fmt(normality.lilliefors?.statistic)}</td><td>{pval(normality.lilliefors?.p_value)}</td></tr>
         <tr><td>Jarque–Bera</td><td>{fmt(normality.statistic)}</td><td>{pval(normality.p_value)}</td></tr>
       </tbody></table>
-      <p className="dataset-statistics__note">Shapiro–Wilk is available for 3–5,000 observations; Lilliefors corrects K–S for the fitted mean and standard deviation and requires at least five; Jarque–Bera requires at least eight. A dash indicates an unavailable test.</p>
+      <p className="dataset-statistics__note" data-report-note>Shapiro–Wilk is available for 3–5,000 observations; Lilliefors corrects K–S for the fitted mean and standard deviation and requires at least five; Jarque–Bera requires at least eight. A dash indicates an unavailable test.</p>
       <div className="dataset-statistics__plots">
         <section><h3>Distribution and fitted normal curve</h3>{(() => {
           const bins = normality.histogram.length, width = (normality.max - normality.min) / bins;
@@ -306,13 +365,21 @@ export const DatasetStatistics: React.FC<{ dataset: ParsedDataset; projectPath?:
         })()}<p>Theoretical normal quantiles · observed values</p></section>
       </div>
     </>}
-    {view === 'tests' && display && <><p className="dataset-statistics__note">{display.terms || ['ancova','manova','mancova'].includes(displayTest) ? 'Group effects use a linear model. Assumptions include independent observations, appropriate residual distributions, and equal variance or covariance across groups. Covariate models assume common slopes. Multivariate p-values use the Wilks’ lambda F approximation. Rows missing model variables are excluded.' : <>{displayTest === 'anova' ? 'One-way ANOVA assumes independent observations, normally distributed residuals and equal group variances.' : 'Two-sided test. ' + (displayTest === 'paired' ? 'The test assumes independent pairs and approximately normal differences.' : 'Welch’s test assumes independent observations and approximately normal group distributions.')} Missing observations {displayTest === 'paired' ? 'are removed as pairs' : 'are excluded within each group'}.</>}</p>
-      <table className="dataset-table"><thead><tr>{Object.keys(display).filter(key => !['group_summaries', 'diagnostics', 'post_hoc', 'adjusted_comparisons', 'terms', 'interaction'].includes(key)).map(key => <th key={key}>{key.replaceAll('_', ' ')}</th>)}</tr></thead><tbody><tr>{Object.entries(display).filter(([key]) => !['group_summaries', 'diagnostics', 'post_hoc', 'adjusted_comparisons', 'terms', 'interaction'].includes(key)).map(([key, value]) => <td key={key}>{key === 'p_value' ? pval(value) : fmt(value)}</td>)}</tr></tbody></table>
-      {display.terms?.length > 0 && <section><h3>Model effects</h3><p className="dataset-statistics__note">Effects use sum-to-zero factor coding and compare the full model with each effect removed. Main effects describe equal-weighted marginal effects; interpret them alongside any interaction.</p><table className="dataset-table"><thead><tr><th>Effect</th>{display.terms.some((item: any) => item.wilks_lambda != null) && <th>Wilks’ lambda</th>}<th>F</th><th>Numerator df</th><th>Denominator df</th><th>p-value</th></tr></thead><tbody>{display.terms.map((item: any) => <tr key={item.term}><td>{item.term === 'factor_a' ? displayFactors[0] : item.term === 'factor_b' ? displayFactors[1] : 'Interaction'}</td>{display.terms.some((row: any) => row.wilks_lambda != null) && <td>{fmt(item.wilks_lambda)}</td>}<td>{fmt(item.f)}</td><td>{fmt(item.df_hypothesis)}</td><td>{fmt(item.df_error)}</td><td>{pval(item.p_value)}</td></tr>)}</tbody></table></section>}
-      {display.group_summaries && <table className="dataset-table"><thead><tr><th>Group</th><th>n</th><th>Mean</th><th>SD</th></tr></thead><tbody>{display.group_summaries.map((item: any, i: number) => <tr key={displayLevels[i]}><td>{displayLevels[i]}</td><td>{item.n}</td><td>{fmt(item.mean)}</td><td>{fmt(item.sd)}</td></tr>)}</tbody></table>}
-      {display.post_hoc?.length > 0 && <section><h3>Pairwise comparisons</h3><p className="dataset-statistics__note">Two-sided Welch comparisons; p-values use Holm adjustment across all group pairs. Undefined comparisons are omitted.</p><table className="dataset-table"><thead><tr><th>Group A</th><th>Group B</th><th>Mean difference</th><th>df</th><th>p-value</th><th>Adjusted p</th></tr></thead><tbody>{display.post_hoc.map((row: any) => <tr key={`${row.group_a}-${row.group_b}`}><td>{displayLevels[row.group_a]}</td><td>{displayLevels[row.group_b]}</td><td>{fmt(row.difference)}</td><td>{fmt(row.df)}</td><td>{pval(row.p_value)}</td><td>{pval(row.adjusted_p_value)}</td></tr>)}</tbody></table></section>}
-      {display.adjusted_comparisons?.length > 0 && <section><h3>Adjusted pairwise comparisons</h3><p className="dataset-statistics__note">Model-based two-sided contrasts use the pooled residual variance. Covariates are held equal and other factors are averaged equally; Holm adjustment covers all displayed outcomes and factor pairs. Inspect interactions before interpreting marginal comparisons.</p><table className="dataset-table"><thead><tr><th>Factor</th><th>Outcome</th><th>Group A</th><th>Group B</th><th>Difference</th><th>df</th><th>p-value</th><th>Adjusted p</th></tr></thead><tbody>{display.adjusted_comparisons.map((row: any, i: number) => <tr key={i}><td>{displayFactors[row.factor] || 'Group'}</td><td>{displayOutcomes[row.outcome] || `Outcome ${row.outcome + 1}`}</td><td>{(row.factor === 1 ? displayLevels2 : displayLevels)[row.group_a]}</td><td>{(row.factor === 1 ? displayLevels2 : displayLevels)[row.group_b]}</td><td>{fmt(row.difference)}</td><td>{fmt(row.df)}</td><td>{pval(row.p_value)}</td><td>{pval(row.adjusted_p_value)}</td></tr>)}</tbody></table></section>}
-      {display.diagnostics && <section><h3>Assumption diagnostics</h3><p className="dataset-statistics__note">These checks do not establish the assumptions. Normality uses the Jarque–Bera approximation; variance homogeneity uses the median-based Brown–Forsythe test. The group-by-covariate interaction tests common slopes in ANCOVA. Missing entries mean the diagnostic is undefined.</p><table className="dataset-table"><thead><tr><th>Diagnostic</th><th>Statistic</th><th>p-value</th></tr></thead><tbody>{Object.entries(display.diagnostics).flatMap(([key, value]) => (Array.isArray(value) ? value : [value]).map((item: any, index: number) => <tr key={`${key}-${index}`}><td>{key.replaceAll('_',' ')}{Array.isArray(value) ? ` ${index + 1}` : ''}</td><td>{item ? fmt(item.statistic) : '—'}</td><td>{item ? pval(item.p_value) : '—'}</td></tr>))}</tbody></table></section>}
+    {view === 'tests' && display && <><p className="dataset-statistics__note" data-report-note>{display.terms || ['ancova','manova','mancova'].includes(displayTest) ? 'Group effects use a linear model. Assumptions include independent observations, appropriate residual distributions, and equal variance or covariance across groups. Covariate models assume common slopes. Multivariate p-values use the Wilks’ lambda F approximation. Rows missing model variables are excluded.' : <>{displayTest === 'anova' ? 'One-way ANOVA assumes independent observations, normally distributed residuals and equal group variances.' : 'Two-sided test. ' + (displayTest === 'paired' ? 'The test assumes independent pairs and approximately normal differences.' : 'Welch’s test assumes independent observations and approximately normal group distributions.')} Missing observations {displayTest === 'paired' ? 'are removed as pairs' : 'are excluded within each group'}.</>}</p>
+      <table className="dataset-table" data-report-title="Test results"><thead><tr><th>Measure</th><th>Value</th></tr></thead><tbody>
+        {Object.entries(display).filter(([key]) => !['group_summaries', 'diagnostics', 'post_hoc', 'adjusted_comparisons', 'terms', 'interaction'].includes(key)).map(([key, value]) =>
+          <tr key={key}><td>{key === 'p_value' ? 'p-value' : key.replaceAll('_', ' ')}</td><td>{key === 'p_value' ? pval(value) : fmt(value)}</td></tr>)}
+      </tbody></table>
+      {display.terms?.length > 0 && <section><h3>Model effects</h3><p className="dataset-statistics__note" data-report-note>Effects use sum-to-zero factor coding and compare the full model with each effect removed. Main effects describe equal-weighted marginal effects; interpret them alongside any interaction.</p><table className="dataset-table"><thead><tr><th>Effect</th>{display.terms.some((item: any) => item.wilks_lambda != null) && <th>Wilks’ lambda</th>}<th>F</th><th>Numerator df</th><th>Denominator df</th><th>p-value</th>{display.terms.some((item: any) => item.partial_eta_squared != null) && <th>Partial η²</th>}</tr></thead><tbody>{display.terms.map((item: any) => <tr key={item.term}><td>{item.term === 'factor_a' ? displayFactors[0] : item.term === 'factor_b' ? displayFactors[1] : 'Interaction'}</td>{display.terms.some((row: any) => row.wilks_lambda != null) && <td>{fmt(item.wilks_lambda)}</td>}<td>{fmt(item.f)}</td><td>{fmt(item.df_hypothesis)}</td><td>{fmt(item.df_error)}</td><td>{pval(item.p_value)}</td>{display.terms.some((row: any) => row.partial_eta_squared != null) && <td>{fmt(item.partial_eta_squared)}</td>}</tr>)}</tbody></table></section>}
+      {display.group_summaries && <table className="dataset-table" data-report-title="Group summaries"><thead><tr><th>Group</th><th>n</th><th>Mean</th><th>SD</th></tr></thead><tbody>{display.group_summaries.map((item: any, i: number) => <tr key={displayLevels[i]}><td>{displayLevels[i]}</td><td>{item.n}</td><td>{fmt(item.mean)}</td><td>{fmt(item.sd)}</td></tr>)}</tbody></table>}
+      {display.post_hoc?.length > 0 && <section><h3>Pairwise comparisons</h3><p className="dataset-statistics__note" data-report-note>Two-sided Welch comparisons; p-values use Holm adjustment across all group pairs. Undefined comparisons are omitted.</p><table className="dataset-table"><thead><tr><th>Group A</th><th>Group B</th><th>Mean difference</th><th>df</th><th>p-value</th><th>Adjusted p</th></tr></thead><tbody>{display.post_hoc.map((row: any) => <tr key={`${row.group_a}-${row.group_b}`}><td>{displayLevels[row.group_a]}</td><td>{displayLevels[row.group_b]}</td><td>{fmt(row.difference)}</td><td>{fmt(row.df)}</td><td>{pval(row.p_value)}</td><td>{pval(row.adjusted_p_value)}</td></tr>)}</tbody></table></section>}
+      {display.adjusted_comparisons?.length > 0 && <section><h3>Adjusted pairwise comparisons</h3><p className="dataset-statistics__note" data-report-note>Model-based two-sided contrasts use the pooled residual variance. Covariates are held equal and other factors are averaged equally; Holm adjustment covers all displayed outcomes and factor pairs. Inspect interactions before interpreting marginal comparisons.</p><table className="dataset-table"><thead><tr><th>Factor</th><th>Outcome</th><th>Group A</th><th>Group B</th><th>Difference</th><th>df</th><th>p-value</th><th>Adjusted p</th></tr></thead><tbody>{display.adjusted_comparisons.map((row: any, i: number) => <tr key={i}><td>{displayFactors[row.factor] || 'Group'}</td><td>{displayOutcomes[row.outcome] || `Outcome ${row.outcome + 1}`}</td><td>{(row.factor === 1 ? displayLevels2 : displayLevels)[row.group_a]}</td><td>{(row.factor === 1 ? displayLevels2 : displayLevels)[row.group_b]}</td><td>{fmt(row.difference)}</td><td>{fmt(row.df)}</td><td>{pval(row.p_value)}</td><td>{pval(row.adjusted_p_value)}</td></tr>)}</tbody></table></section>}
+      {display.diagnostics && <section><h3>Assumption diagnostics</h3><p className="dataset-statistics__note" data-report-note>These checks do not establish the assumptions. Normality uses the Jarque–Bera approximation. Variance homogeneity uses the median-based Brown–Forsythe test. The group-by-covariate interaction tests common slopes in ANCOVA. Missing entries mean the diagnostic is undefined.</p><table className="dataset-table"><thead><tr><th>Diagnostic</th><th>Statistic</th><th>p-value</th></tr></thead><tbody>{Object.entries(display.diagnostics).flatMap(([key, value]) => (Array.isArray(value) ? value : [value]).map((item: any, index: number) => <tr key={`${key}-${index}`}><td>{key.replaceAll('_',' ')}{Array.isArray(value) ? ` ${index + 1}` : ''}</td><td>{item ? fmt(item.statistic) : '—'}</td><td>{item ? pval(item.p_value) : '—'}</td></tr>))}</tbody></table></section>}
     </>}
+    </div>
+    {reportConfig && createPortal(
+      <ReportExportModal isOpen config={reportConfig} onClose={() => setReportConfig(null)} onSuccessToast={setSavedStatus} />,
+      document.body,
+    )}
   </div>;
 };

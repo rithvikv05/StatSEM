@@ -182,7 +182,16 @@ pub fn run(
     cancel: &AtomicBool,
     progress: &(dyn Fn(usize) + Sync),
 ) -> Result<Value, String> {
+    run_with_settings(columns, rows, spec, o, &Value::Null, cancel, progress)
+}
+
+pub fn run_with_settings(
+    columns: Vec<String>, rows: Vec<Vec<Value>>, spec: Value, o: Options,
+    settings: &Value, cancel: &AtomicBool, progress: &(dyn Fn(usize) + Sync),
+) -> Result<Value, String> {
     if o.n_boot < 2 || !(0.0..0.5).contains(&o.alpha) || o.alpha == 0.0 || !["one", "two"].contains(&o.tails.as_str()) || !["positive", "negative"].contains(&o.direction.as_str()) { return Err("Invalid CTA settings".into()); }
+    if settings.get("missing_treatment").is_some_and(|v| v != "listwise") { return Err("CTA supports complete cases per construct only".into()); }
+    let missing_codes = model::missing_codes(settings)?;
     if rows.iter().any(|r| r.len() != columns.len()) {
         return Err("Dataset row width differs from columns".into());
     }
@@ -200,9 +209,10 @@ pub fn run(
                 .indicators
                 .iter()
                 .find(|(id, _)| id == iid)
-                .unwrap()
+                .ok_or_else(|| format!("Unknown indicator: {iid}"))?
                 .1;
-            if columns.contains(col) && !inds.contains(col) {
+            if !columns.contains(col) { return Err(format!("Missing indicator column: {col}")); }
+            if !inds.contains(col) {
                 inds.push(col.clone());
             }
         }
@@ -220,7 +230,7 @@ pub fn run(
             .collect();
         let x: Vec<Vec<f64>> = rows
             .iter()
-            .filter(|r| positions.iter().all(|&j| { let value = model::numeric(&r[j]); value.is_finite() && value != -99.0 }))
+            .filter(|r| positions.iter().all(|&j| { let value = model::numeric(&r[j]); value.is_finite() && !missing_codes.contains(&value) }))
             .map(|r| positions.iter().map(|&j| model::numeric(&r[j])).collect())
             .collect();
         let cov = covariance(&x, false)?;
@@ -296,22 +306,22 @@ pub fn run(
         } else if o.tails == "one" {
             "Directional tetrad deviation detected"
         } else if significant.is_empty() {
-            "Reflective specification supported"
+            "Reflective tetrad restrictions not rejected"
         } else {
-            "Formative specification supported (reflective rejected)"
+            "Reflective tetrad restrictions rejected"
         };
         let interpretation = if o.tails == "one" {
             format!("Directional {} tests were applied to {r} tetrads using Bonferroni-adjusted one-sided bounds. Significant tetrads: {significant:?}. This does not test deviations in the opposite direction.", o.direction)
         } else if significant.is_empty() {
-            format!("All {r} nonredundant vanishing tetrads hold (none of the Bonferroni-adjusted {confidence}% CIs exclude zero). The empirical data support a reflective measurement model (Hair et al. 2018).")
+            format!("None of the Bonferroni-adjusted {confidence}% confidence intervals for the {r} nonredundant tetrads excludes zero. The tetrad restrictions are not rejected; this does not establish that a reflective model is correct.")
         } else {
-            format!("Significant vanishing tetrad(s) detected: {significant:?}. At least one nonredundant tetrad statistically differs from zero at the adjusted {confidence}% level. The reflective null is rejected, supporting a formative specification (Hair et al. 2018; Gudergan et al. 2008).")
+            format!("Significant vanishing tetrad(s) detected: {significant:?}. At least one nonredundant tetrad differs from zero at the adjusted {confidence}% level. The reflective tetrad restrictions are rejected; this alone does not establish a formative model.")
         };
-        results.push(json!({"construct_id":block.id,"construct_name":name,"drawn_type":block.measurement_type,"applicable":true,"n_indicators":p,"total_possible_tetrads":all.len(),"n_nonredundant_tetrads":r,"min_indicator_correlation":minimum,"indicator_correlations_adequate":minimum>0.10,"bonferroni_alpha":alpha,"verdict":verdict,"interpretation":interpretation,"has_significant_tetrads":!significant.is_empty(),"significant_tetrad_numbers":significant,"tetrads":tetrads}));
+        results.push(json!({"construct_id":block.id,"construct_name":name,"drawn_type":block.measurement_type,"applicable":true,"n_samples":x.len(),"n_indicators":p,"total_possible_tetrads":all.len(),"n_nonredundant_tetrads":r,"min_indicator_correlation":minimum,"indicator_correlations_adequate":minimum>0.10,"bonferroni_alpha":alpha,"verdict":verdict,"interpretation":interpretation,"has_significant_tetrads":!significant.is_empty(),"significant_tetrad_numbers":significant,"tetrads":tetrads}));
     }
     Ok(
-        json!({"constructs":results,"n_boot":o.n_boot,"nominal_alpha":o.alpha,"confidence_level":format!("{confidence}%"),"tails":o.tails,"direction":o.direction,"parallel":o.parallel,"decision_rules_help":{
+        json!({"constructs":results,"missing_treatment":"complete_cases_per_construct","missing_codes":missing_codes,"n_boot":o.n_boot,"nominal_alpha":o.alpha,"confidence_level":format!("{confidence}%"),"tails":o.tails,"direction":o.direction,"parallel":o.parallel,"decision_rules_help":{
         "causality_direction":"Do indicators define the construct (formative) or are they consequences of the construct (reflective)?","interchangeability":"Are indicators interchangeable with identical content (reflective) or each capturing a unique facet (formative)?","covariation":"Are indicators expected to covary strongly (reflective) or can they vary independently (formative)?","nomological_net":"Do indicators share the same antecedents and consequences (reflective) or distinct ones (formative)?","source":"Jarvis, MacKenzie & Podsakoff (2003) & Bollen & Diamantopoulos (2017)."},
-        "note":"CTA-PLS empirically evaluates vanishing tetrads. Any non-vanishing tetrad rejects reflective measurement in favor of formative, provided theory aligns (Hair et al. 2018)."}),
+        "note":"CTA-PLS tests vanishing tetrad restrictions. Non-rejection does not prove a reflective model, and rejection does not by itself prove a formative model."}),
     )
 }

@@ -1,3 +1,4 @@
+import { SearchAction } from '../components/SearchAction';
 import React, { useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, HelpCircle } from 'lucide-react';
 import { useStore } from '../store';
@@ -160,27 +161,12 @@ export const PermutationResultView: React.FC<PermutationResultViewProps> = ({ re
     </div>
   );
 
-  const tabDetails: Record<PermTreeTab, { title: string; subtitle: string }> = {
-    paths: {
-      title: 'Path Coefficients — Permutation Test',
-      subtitle: 'Non-parametric permutation comparison of structural path coefficients across Group A and Group B.',
-    },
-    loadings: {
-      title: 'Outer Loadings — Permutation Test',
-      subtitle: 'Permutation comparison of outer indicator loadings between Group A and Group B.',
-    },
-    weights: {
-      title: 'Outer Weights — Permutation Test',
-      subtitle: 'Permutation comparison of outer indicator weights between Group A and Group B.',
-    },
-    micom: {
-      title: 'MICOM — Measurement Invariance of Composite Models',
-      subtitle: 'Three-step procedure (Configural, Compositional, Equal Means & Variances) per Henseler et al. (2016).',
-    },
-    group_info: {
-      title: 'Group & Calculation Info',
-      subtitle: 'Group sample sizes, permutation seed, convergence summary, and PLS algorithm configuration.',
-    },
+  const tabTitles: Record<PermTreeTab, string> = {
+    paths: 'Path Coefficients — Permutation Test',
+    loadings: 'Outer Loadings — Permutation Test',
+    weights: 'Outer Weights — Permutation Test',
+    micom: 'MICOM — Measurement Invariance of Composite Models',
+    group_info: 'Group & Calculation Info',
   };
 
   const rawNavGroups: Array<{ label: string; items: Array<{ id: PermTreeTab; label: string; badge?: string }> }> = [
@@ -220,12 +206,11 @@ export const PermutationResultView: React.FC<PermutationResultViewProps> = ({ re
         <div className="var-sidebar__header">
           {isSearchOpen ? (
             <div className="inline-search-wrap">
-              <input autoFocus type="search" className="sidebar-inline-search" placeholder="Filter results…" aria-label="Filter results" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') { setIsSearchOpen(false); setQuery(''); } }} onBlur={() => { if (!query) setIsSearchOpen(false); }} />
-              {query && <button className="inline-search-clear" type="button" aria-label="Clear filter" onMouseDown={e => e.preventDefault()} onClick={() => setQuery('')}>×</button>}
+              <input autoFocus type="text" role="searchbox" className="sidebar-inline-search" placeholder="Filter results…" aria-label="Filter results" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') { setIsSearchOpen(false); setQuery(''); } }} onBlur={event => { if (!query && !event.relatedTarget?.matches('[data-search-action]')) setIsSearchOpen(false); }} />
             </div>
           ) : <span className="var-sidebar__header-label">Results</span>}
           <div className="var-sidebar__header-actions">
-            <button className={`icon-btn icon-btn--sm ${isSearchOpen ? 'active' : ''}`} title="Filter results" type="button" onClick={() => { setIsSearchOpen(open => !open); if (isSearchOpen) setQuery(''); }}><span className="material-symbols-outlined">search</span></button>
+            <SearchAction className={`icon-btn icon-btn--sm ${isSearchOpen ? 'active' : ''}`} active={isSearchOpen} label="Filter results" onClick={() => { setIsSearchOpen(open => !open); if (isSearchOpen) setQuery(''); }} />
             <button className="icon-btn icon-btn--sm" title={allCollapsed ? 'Expand all' : 'Collapse all'} type="button" onClick={toggleAllSections}><span className="material-symbols-outlined">{allCollapsed ? 'unfold_more' : 'unfold_less'}</span></button>
           </div>
         </div>
@@ -278,15 +263,14 @@ export const PermutationResultView: React.FC<PermutationResultViewProps> = ({ re
       {/* Main Results Content */}
       <main className="results-main">
         <div className="report-header">
-          <div className="report-header__top" style={{ alignItems: 'center' }}>
+          <div className="report-header__top">
             <div>
-              <h1 className="report-header__title">
-                {tabDetails[activeTab].title}
+              <h1 className="report-header__title" title={tabTitles[activeTab]}>
+                <span className="report-header__name">{tabTitles[activeTab]}</span>
                 <span className="report-header__title-sub">
                   {report.groupAName} vs {report.groupBName}
                 </span>
               </h1>
-              <p className="report-header__subtitle">{tabDetails[activeTab].subtitle}</p>
             </div>
             <div
               title="Number of random reshuffles of group labels. 5000 recommended."

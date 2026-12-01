@@ -1,3 +1,5 @@
+import { connectionStrokeGeometry, isDottedConnection, nodeBoundaryOffset } from './connection-geometry';
+import { layoutCanvasNote } from './canvas-note-layout';
 /**
  * StatSEM Model Canvas Engine
  * Pure Vanilla JS + SVG implementation for professional vector diagramming.
@@ -122,7 +124,36 @@ export function getCanvasGridColors(bgColor) {
   }
 }
 
-export function initModelCanvas() {
+let zoomPercent = 100;
+let applyActiveCanvasZoom;
+const zoomListeners = new Set();
+
+export function getCanvasZoom() {
+  return zoomPercent;
+}
+
+export function subscribeCanvasZoom(listener) {
+  zoomListeners.add(listener);
+  return () => zoomListeners.delete(listener);
+}
+
+export function setCanvasZoom(percent) {
+  if (Number.isFinite(percent)) applyActiveCanvasZoom?.(percent / 100);
+}
+
+function publishCanvasZoom(scale) {
+  const next = Math.round(scale * 100);
+  if (zoomPercent === next) return;
+  zoomPercent = next;
+  zoomListeners.forEach(listener => listener());
+}
+
+export function initModelCanvas({ cbsem = false, family = 'PLS-SEM' } = {}) {
+  const regression = family === 'Regression';
+  const pathAnalysis = family === 'Path Analysis';
+  const squareNodes = pathAnalysis;
+  const allowModeration = family === 'PLS-SEM' || pathAnalysis || family === 'GSCA';
+  const allowMeasurementModes = family === 'PLS-SEM' && !cbsem;
   window.toggleVarCat = function(catEl) {
     const items = catEl.querySelector('.var-items');
     const chevron = catEl.querySelector('.cat-chevron');
@@ -151,62 +182,41 @@ export function initModelCanvas() {
   const bgColorRect = document.getElementById('bg-color-rect');
   const canvasArea = document.querySelector('.canvas-area');
 
-  // Helper for dynamic colored arrowhead markers
-  function getOrCreateMarker(type, color) {
-    if (!type || type === 'none') return '';
-    const safeColor = String(color || '#0f172a').replace(/[^a-zA-Z0-9]/g, '_');
-    const markerId = `arrow-${type}-${safeColor}`;
-    if (!defs.querySelector(`#${markerId}`)) {
-      const marker = document.createElementNS('http://www.w3.org/2000/svg', 'marker');
-      marker.setAttribute('id', markerId);
-      marker.setAttribute('orient', 'auto');
-      if (type === 'solid') {
-        marker.setAttribute('markerWidth', '9');
-        marker.setAttribute('markerHeight', '7');
-        marker.setAttribute('refX', '7.5');
-        marker.setAttribute('refY', '3.5');
-        const p = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
-        p.setAttribute('points', '1 1, 7.5 3.5, 1 6');
-        p.setAttribute('fill', color);
-        marker.appendChild(p);
-      } else if (type === 'open') {
-        marker.setAttribute('markerWidth', '9');
-        marker.setAttribute('markerHeight', '7');
-        marker.setAttribute('refX', '7.5');
-        marker.setAttribute('refY', '3.5');
-        const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-        p.setAttribute('d', 'M 1 0.8 L 7.5 3.5 L 1 6.2');
-        p.setAttribute('fill', 'none');
-        p.setAttribute('stroke', color);
-        p.setAttribute('stroke-width', '1.0');
-        p.setAttribute('stroke-linecap', 'round');
-        p.setAttribute('stroke-linejoin', 'round');
-        marker.appendChild(p);
-      } else if (type === 'diamond') {
-        marker.setAttribute('markerWidth', '9');
-        marker.setAttribute('markerHeight', '7');
-        marker.setAttribute('refX', '8');
-        marker.setAttribute('refY', '3.5');
-        const p = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
-        p.setAttribute('points', '1 3.5, 4.5 1.2, 8 3.5, 4.5 5.8');
-        p.setAttribute('fill', color);
-        marker.appendChild(p);
-      } else if (type === 'circle') {
-        marker.setAttribute('markerWidth', '8');
-        marker.setAttribute('markerHeight', '8');
-        marker.setAttribute('refX', '7');
-        marker.setAttribute('refY', '4');
-        const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-        c.setAttribute('cx', '4');
-        c.setAttribute('cy', '4');
-        c.setAttribute('r', '3');
-        c.setAttribute('fill', color);
-        marker.appendChild(c);
-      }
-      defs.appendChild(marker);
+  function paintConnectionEnds(path, start, end, color, opacity, halo) {
+    const width = parseFloat(path.style.strokeWidth || path.getAttribute('stroke-width')) || 2;
+    const dash = (path.style.strokeDasharray || path.getAttribute('stroke-dasharray') || '')
+      .replace(/px/g, '').trim().split(/[\s,]+/).join(' ');
+    const dotted = isDottedConnection(dash);
+    if (dotted) {
+      path.style.strokeDasharray = `0 ${Math.max(4, width * 2.5)}`;
+      path.style.strokeLinecap = 'round';
     }
-    return markerId;
+    const geometry = connectionStrokeGeometry(path.getAttribute('d'), start, end, width, dotted);
+    path.setAttribute('d', geometry.shaft);
+    if (opacity != null) path.style.opacity = String(opacity / 100);
+    if (halo && geometry.heads.length) {
+      halo.setAttribute('d', geometry.shaft);
+      halo.style.strokeLinecap = 'butt';
+    }
+    for (const head of geometry.heads) {
+      const shape = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      shape.setAttribute('d', head.d);
+      shape.setAttribute('transform', head.transform);
+      shape.setAttribute('data-connection-head', 'true');
+      if (path.hasAttribute('data-export-indicator')) shape.setAttribute('data-export-indicator', 'true');
+      shape.style.fill = head.outlined ? 'none' : color;
+      if (head.outlined) {
+        shape.style.stroke = color;
+        shape.style.strokeWidth = '1';
+        shape.style.strokeLinecap = 'round';
+        shape.style.strokeLinejoin = 'round';
+      }
+      if (opacity != null) shape.style.opacity = String(opacity / 100);
+      shape.style.pointerEvents = 'none';
+      edgesLayer.appendChild(shape);
+    }
   }
+
 
   // Canvas Grid & Background Color management
   let currentGrid = 'dots';
@@ -404,6 +414,13 @@ export function initModelCanvas() {
   // State
   let nodes = [];
   let edges = [];
+  let cbsemCovariances = [];
+  const covarianceId = (from, to) => `covariance:${JSON.stringify([from, to].sort())}`;
+  const selectedPathEdges = () => [...edges, ...cbsemCovariances].filter(edge => selectedIds.has(edge.id));
+  let regressionIntercept = true;
+  let covarianceStart = null;
+  let covarianceGesture = null;
+  let covariancePreview = null;
   let moderatingEffects = [];
   let gaussianCopulas = [];
   let quadraticEffects = [];
@@ -412,6 +429,7 @@ export function initModelCanvas() {
   let draggingQE = null;
   let mode = 'select'; // select, connect, moderation, copula, quadratic, erase
   let transform = { x: 0, y: 0, k: 1 };
+  publishCanvasZoom(transform.k);
   let selectedIds = new Set();
   
   // History
@@ -424,6 +442,8 @@ export function initModelCanvas() {
     const state = {
       nodes: JSON.parse(JSON.stringify(nodes)),
       edges: JSON.parse(JSON.stringify(edges)),
+      ...(regression ? { regressionIntercept } : {}),
+      ...(cbsem || cbsemCovariances.length ? { cbsemCovariances: JSON.parse(JSON.stringify(cbsemCovariances)) } : {}),
       moderatingEffects: JSON.parse(JSON.stringify(moderatingEffects)),
       gaussianCopulas: JSON.parse(JSON.stringify(gaussianCopulas)),
       quadraticEffects: JSON.parse(JSON.stringify(quadraticEffects))
@@ -467,12 +487,8 @@ export function initModelCanvas() {
     hideLatentHoverPopup();
     zoomLayer.setAttribute('transform', `translate(${transform.x}, ${transform.y}) scale(${transform.k})`);
     
-    // Update HUD
-    const zoomLevelEl = document.getElementById('hud-zoom-level');
-    if (zoomLevelEl && !zoomLevelEl.querySelector('input')) {
-      zoomLevelEl.textContent = Math.round(transform.k * 100) + '%';
-    }
-    
+    publishCanvasZoom(transform.k);
+
     // Scale background pattern
     ['dot-grid', 'line-grid'].forEach(gridId => {
       const pattern = document.getElementById(gridId);
@@ -517,6 +533,9 @@ export function initModelCanvas() {
     applyTransform();
   }
 
+  applyActiveCanvasZoom = zoomToCenterOfMass;
+  signal.addEventListener('abort', () => { applyActiveCanvasZoom = undefined; }, { once: true });
+
   // --- Zoom & Pan (Trackpad two-finger move to pan, pinch to zoom) ---
   svg.addEventListener('wheel', (e) => {
     e.preventDefault();
@@ -535,8 +554,6 @@ export function initModelCanvas() {
       transform.k = newK;
       applyTransform();
 
-      const zoomLevelEl = document.getElementById('hud-zoom-level');
-      if (zoomLevelEl) zoomLevelEl.textContent = `${Math.round(transform.k * 100)}%`;
     } else {
       // Moving two fingers on trackpad or scrolling mouse wheel -> pan canvas
       transform.x -= e.deltaX;
@@ -631,7 +648,7 @@ export function initModelCanvas() {
       pt.x = e.clientX;
       pt.y = e.clientY;
       const svgPt = pt.matrixTransform(zoomLayer.getScreenCTM().inverse());
-      const modTarget = findModerationTargetUnderPoint(svgPt, connectStartNode.id);
+      const modTarget = cbsem || !allowModeration ? null : findModerationTargetUnderPoint(svgPt, connectStartNode.id);
       if (modTarget) {
         if (modTarget.type === 'path') {
           handleModerationOnEdge(modTarget.edge, connectStartNode);
@@ -720,6 +737,9 @@ export function initModelCanvas() {
           selectedIds.add(edge.id);
         }
       });
+      cbsemCovariances.forEach(({ id, from, to }) => {
+        if (selectedIds.has(from) && selectedIds.has(to)) selectedIds.add(id);
+      });
 
       render();
       return;
@@ -742,16 +762,6 @@ export function initModelCanvas() {
   });
 
   // HUD Controls
-  document.getElementById('hud-zoom-in')?.addEventListener('click', () => {
-    const currentPct = Math.round(transform.k * 100);
-    const nextPct = Math.min(300, Math.floor((currentPct + 10) / 10) * 10);
-    zoomToCenterOfMass(nextPct / 100);
-  });
-  document.getElementById('hud-zoom-out')?.addEventListener('click', () => {
-    const currentPct = Math.round(transform.k * 100);
-    const nextPct = Math.max(10, Math.ceil((currentPct - 10) / 10) * 10);
-    zoomToCenterOfMass(nextPct / 100);
-  });
   function fitToScreen() {
     if (nodes.length === 0) return;
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -794,54 +804,6 @@ export function initModelCanvas() {
     });
     resizeObserver.observe(svg);
     signal.addEventListener('abort', () => resizeObserver.disconnect(), { once: true });
-  }
-
-  const zoomLevelEl = document.getElementById('hud-zoom-level');
-  if (zoomLevelEl) {
-    zoomLevelEl.title = "Click to edit zoom %";
-    zoomLevelEl.addEventListener('click', function(e) {
-      if (this.querySelector('input')) return;
-      const currentPct = Math.round(transform.k * 100);
-      const input = document.createElement('input');
-      input.type = 'text';
-      input.className = 'hud-zoom__level-input';
-      input.value = `${currentPct}%`;
-
-      this.innerHTML = '';
-      this.appendChild(input);
-      input.focus();
-      input.select();
-
-      let finished = false;
-      const finishZoom = (valToApply) => {
-        if (finished) return;
-        finished = true;
-        if (valToApply !== undefined && !isNaN(valToApply) && valToApply > 0) {
-          const clamped = Math.max(10, Math.min(valToApply, 300));
-          zoomToCenterOfMass(clamped / 100);
-        }
-        zoomLevelEl.textContent = `${Math.round(transform.k * 100)}%`;
-      };
-
-      input.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter') {
-          ev.preventDefault();
-          ev.stopPropagation();
-          const valStr = input.value.replace(/[^0-9.]/g, '');
-          const val = parseFloat(valStr);
-          finishZoom(val);
-        } else if (ev.key === 'Escape') {
-          ev.preventDefault();
-          ev.stopPropagation();
-          finishZoom();
-        }
-      });
-      input.addEventListener('blur', () => {
-        const valStr = input.value.replace(/[^0-9.]/g, '');
-        const val = parseFloat(valStr);
-        finishZoom(val);
-      });
-    });
   }
 
   function toggleSnapToGrid() {
@@ -917,7 +879,13 @@ export function initModelCanvas() {
       delete n.edgeCurved;
       delete n.edgeWaypoints;
     });
-    edges.forEach(e => {
+    nodes.forEach(node => {
+      for (const field of ['opacity', 'borderPattern', 'fillCustomized', 'strokeCustomized', 'strike', 'textCase', 'listStyle', 'textEffect', 'letterSpacing', 'lineSpacing', 'appearanceOrder', 'edgeOpacity', 'edgeStartHead', 'edgeRounded', 'edgePathShape']) delete node[field];
+    });
+    [...edges, ...cbsemCovariances, ...moderatingEffects, ...gaussianCopulas, ...quadraticEffects].forEach(edge => {
+      for (const field of ['opacity', 'startHead', 'rounded', 'pathShape']) delete edge[field];
+    });
+    [...edges, ...cbsemCovariances].forEach(e => {
       delete e.color;
       delete e.waypoints;
       delete e.strokeWidth;
@@ -1000,8 +968,6 @@ export function initModelCanvas() {
     transform.y = 0;
     transform.k = 1;
     applyTransform();
-    const zoomLevelEl = document.getElementById('hud-zoom-level');
-    if (zoomLevelEl) zoomLevelEl.textContent = `${Math.round(transform.k * 100)}%`;
     if (emptyHint) emptyHint.style.display = 'block';
     setCanvasResults(null);
     render();
@@ -1027,6 +993,9 @@ export function initModelCanvas() {
       historyIndex--;
       nodes = JSON.parse(JSON.stringify(history[historyIndex].nodes));
       edges = JSON.parse(JSON.stringify(history[historyIndex].edges));
+      cbsemCovariances = JSON.parse(JSON.stringify(history[historyIndex].cbsemCovariances || []));
+      regressionIntercept = history[historyIndex].regressionIntercept !== false;
+      covarianceStart = null;
       moderatingEffects = JSON.parse(JSON.stringify(history[historyIndex].moderatingEffects || []));
       gaussianCopulas = JSON.parse(JSON.stringify(history[historyIndex].gaussianCopulas || []));
       quadraticEffects = JSON.parse(JSON.stringify(history[historyIndex].quadraticEffects || []));
@@ -1043,6 +1012,9 @@ export function initModelCanvas() {
       historyIndex++;
       nodes = JSON.parse(JSON.stringify(history[historyIndex].nodes));
       edges = JSON.parse(JSON.stringify(history[historyIndex].edges));
+      cbsemCovariances = JSON.parse(JSON.stringify(history[historyIndex].cbsemCovariances || []));
+      regressionIntercept = history[historyIndex].regressionIntercept !== false;
+      covarianceStart = null;
       moderatingEffects = JSON.parse(JSON.stringify(history[historyIndex].moderatingEffects || []));
       gaussianCopulas = JSON.parse(JSON.stringify(history[historyIndex].gaussianCopulas || []));
       quadraticEffects = JSON.parse(JSON.stringify(history[historyIndex].quadraticEffects || []));
@@ -1109,10 +1081,11 @@ export function initModelCanvas() {
 
   let lastLatentCreateTime = 0;
 
-  function startInlineNodeRename(node) {
+  function startInlineNodeRename(node, selectAll = false) {
     if (!node) return;
     const existing = document.getElementById('canvas-direct-inline-rename');
-    if (existing) existing.remove();
+    if (existing?.dataset.nodeId === node.id) return;
+    if (existing) existing.blur();
 
     // 1. Measure the exact screen bounding rect of the CURRENT rendered text element BEFORE hiding it!
     const nodeG = nodesLayer.querySelector(`g[data-id="${node.id}"]`);
@@ -1179,12 +1152,20 @@ export function initModelCanvas() {
     node._isRenaming = true;
     render();
 
-    const input = document.createElement('input');
+    const input = document.createElement(node.isText ? 'textarea' : 'input');
     input.id = 'canvas-direct-inline-rename';
+    input.dataset.nodeId = node.id;
     input.className = 'inline-seamless-rename-input';
-    input.type = 'text';
+    if (!node.isText) input.type = 'text';
     input.value = node.label || '';
     input.style.position = 'fixed';
+    if (node.isText) {
+      const center = svg.createSVGPoint();
+      center.x = node.x;
+      center.y = node.y;
+      screenCenterX = center.matrixTransform(zoomLayer.getScreenCTM()).x;
+      input.setAttribute('aria-label', 'Edit text box');
+    }
     input.style.left = `${screenCenterX}px`;
     input.style.top = `${screenCenterY}px`;
     input.style.transform = 'translate(-50%, -50%)';
@@ -1196,7 +1177,11 @@ export function initModelCanvas() {
     input.style.padding = '0';
     input.style.margin = '0';
     input.style.textAlign = node.isText ? (node.textAlign === 'left' ? 'left' : (node.textAlign === 'right' ? 'right' : (node.textAlign === 'justify' ? 'justify' : 'center'))) : 'center';
-    input.style.lineHeight = '1';
+    input.style.lineHeight = node.isText ? String(node.lineSpacing ?? 1.25) : '1';
+    if (node.isText) {
+      input.style.resize = 'none';
+      input.style.letterSpacing = `${(node.letterSpacing ?? 0) * transform.k}px`;
+    }
     input.style.caretColor = 'var(--color-accent, #6B4EE6)';
 
     const baseFontSize = node.fontSize || (node.isLatent ? 14 : (node.isText ? 14 : 10));
@@ -1205,7 +1190,7 @@ export function initModelCanvas() {
     input.style.fontFamily = node.fontFamily || (node.isLatent ? 'var(--font-sans)' : (node.isText ? 'var(--font-sans)' : 'var(--font-mono)'));
     input.style.fontWeight = node.bold ? '700' : (node.isLatent ? '600' : '500');
     if (node.italic) input.style.fontStyle = 'italic';
-    if (node.underline) input.style.textDecoration = 'underline';
+    input.style.textDecoration = [node.underline && 'underline', node.strike && 'line-through'].filter(Boolean).join(' ');
 
     if (node.isLatent) {
       input.style.color = node.color || (node.textInside ? 'var(--canvas-latent-text)' : 'var(--color-text-primary)');
@@ -1217,15 +1202,22 @@ export function initModelCanvas() {
     }
 
     const updateWidth = () => {
+      if (node.isText) {
+        input.style.width = `${Math.max(40, ((node.rectBox?.width ?? 100) - 16) * transform.k)}px`;
+        input.style.height = 'auto';
+        input.style.height = `${input.scrollHeight}px`;
+        return;
+      }
       const len = Math.max(2, (input.value || '').length);
       input.style.width = `${Math.max(40, len * (scaledFontSize * 0.75) + 20)}px`;
     };
+    document.body.appendChild(input);
     updateWidth();
     input.addEventListener('input', updateWidth);
 
-    document.body.appendChild(input);
     input.focus();
-    input.select();
+    if (!node.isText || selectAll) input.select();
+    else input.setSelectionRange(input.value.length, input.value.length);
 
     input.addEventListener('mousedown', (e) => e.stopPropagation());
     input.addEventListener('click', (e) => e.stopPropagation());
@@ -1246,13 +1238,6 @@ export function initModelCanvas() {
             if (neededW > (node.width || 64)) {
               node.width = neededW;
             }
-          } else if (node.isText) {
-            const charW = (node.fontSize ? Number(node.fontSize) * 0.65 : 9);
-            const neededW = Math.max(80, Math.ceil(newVal.length * charW + 24));
-            if (!node.rectBox) node.rectBox = { width: 100, height: 40 };
-            if (neededW > node.rectBox.width) {
-              node.rectBox.width = neededW;
-            }
           }
           pushHistory();
           window.dispatchEvent(new CustomEvent('canvas-changed'));
@@ -1269,7 +1254,8 @@ export function initModelCanvas() {
 
     input.addEventListener('blur', finishEdit);
     input.addEventListener('keydown', (ke) => {
-      if (ke.key === 'Enter') {
+      if (ke.key === 'Enter' && (!node.isText || ke.metaKey || ke.ctrlKey) && !ke.isComposing) {
+        ke.preventDefault();
         finishEdit();
       } else if (ke.key === 'Escape') {
         finished = true;
@@ -1411,7 +1397,7 @@ export function initModelCanvas() {
     window.dispatchEvent(new CustomEvent('canvas-changed'));
 
     setTimeout(() => {
-      startInlineNodeRename(newNode);
+      startInlineNodeRename(newNode, true);
     }, 60);
 
     return newNode;
@@ -1472,8 +1458,6 @@ export function initModelCanvas() {
   // --- Toolbar Modes ---
   const toolBtns = document.querySelectorAll('.canvas-toolbar .tb-btn');
   toolBtns.forEach(btn => {
-    if (btn.dataset.canvasListenerBound === 'true') return;
-    btn.dataset.canvasListenerBound = 'true';
     btn.addEventListener('click', function() {
       const title = this.getAttribute('title') || '';
       if (title.includes('Select') || this.id === 'btn-select') {
@@ -1482,6 +1466,19 @@ export function initModelCanvas() {
       } else if (title.includes('Connect') || title.includes('Path Connector') || this.id === 'btn-connect') {
         setMode('connect');
         updateToolbarUI(this);
+      } else if (regression && this.id === 'btn-regression-intercept') {
+        regressionIntercept = !regressionIntercept;
+        pushHistory();
+        render();
+        window.dispatchEvent(new CustomEvent('canvas-changed'));
+      } else if (pathAnalysis && this.id === 'btn-path-control') {
+        const selected = nodes.filter(node => selectedIds.has(node.id) && node.isLatent && !node.isText);
+        if (selected.length === 1) setControlRole(selected[0]);
+        else window.dispatchEvent(new CustomEvent('toast', { detail: { message: 'Select one component to toggle its control role.' } }));
+      } else if (cbsem && this.id === 'btn-cbsem-covariance') {
+        setMode('covariance');
+        updateToolbarUI(this);
+        window.dispatchEvent(new CustomEvent('toast', { detail: { message: 'Drag between two exogenous factors, or select them one at a time.' } }));
       } else if (title.includes('Erase') || this.id === 'btn-erase') {
         setMode('erase');
         updateToolbarUI(this);
@@ -1521,7 +1518,7 @@ export function initModelCanvas() {
       } else if (title.includes('Add Comment')) {
         createAndEditNewTextNode();
       }
-    });
+    }, { signal });
   });
 
   // Auto-Align Model
@@ -1788,7 +1785,7 @@ export function initModelCanvas() {
         // Edge styling (structural, moderation, and indicator edges)
         else if (action.startsWith('arrowhead-')) {
           const arrowType = action.replace('arrowhead-', '');
-          edges.filter(edge => selectedIds.has(edge.id)).forEach(edge => edge.arrowhead = arrowType);
+          selectedPathEdges().forEach(edge => edge.arrowhead = arrowType);
           moderatingEffects.filter(m => selectedIds.has(m.id)).forEach(m => m.arrowhead = arrowType);
           gaussianCopulas.filter(gc => selectedIds.has(gc.id)).forEach(gc => gc.arrowhead = arrowType);
           quadraticEffects.filter(qe => selectedIds.has(qe.id)).forEach(qe => qe.arrowhead = arrowType);
@@ -1798,7 +1795,7 @@ export function initModelCanvas() {
           window.dispatchEvent(new CustomEvent('canvas-changed'));
         } else if (action.startsWith('line-')) {
           const style = action.replace('line-', '');
-          edges.filter(edge => selectedIds.has(edge.id)).forEach(edge => {
+          selectedPathEdges().forEach(edge => {
             edge.curved = false; // Reset curve by default
             if (style === 'solid') edge.strokeDasharray = '';
             if (style === 'dashed') edge.strokeDasharray = '8 8';
@@ -1855,7 +1852,7 @@ export function initModelCanvas() {
           window.dispatchEvent(new CustomEvent('canvas-changed'));
         } else if (action.startsWith('weight-')) {
           const w = parseFloat(action.replace('weight-', ''));
-          edges.filter(edge => selectedIds.has(edge.id)).forEach(edge => edge.strokeWidth = w);
+          selectedPathEdges().forEach(edge => edge.strokeWidth = w);
           moderatingEffects.filter(m => selectedIds.has(m.id)).forEach(m => m.strokeWidth = w);
           gaussianCopulas.filter(gc => selectedIds.has(gc.id)).forEach(gc => gc.strokeWidth = w);
           quadraticEffects.filter(qe => selectedIds.has(qe.id)).forEach(qe => qe.strokeWidth = w);
@@ -1870,10 +1867,143 @@ export function initModelCanvas() {
     }
   }, { signal });
 
+  const connectionPatterns = { solid: '', dashed: '7 4', 'short-dash': '4 3', dotted: '0 4' };
+  function selectedConnections() {
+    const entries = [
+      ...edges.map(item => ({ item, id: item.id, kind: 'path' })),
+      ...cbsemCovariances.map(item => ({ item, id: item.id, kind: 'covariance' })),
+      ...moderatingEffects.map(item => ({ item, id: item.id, kind: 'moderation' })),
+      ...gaussianCopulas.map(item => ({ item, id: item.id, kind: 'copula' })),
+      ...quadraticEffects.map(item => ({ item, id: item.id, kind: 'quadratic' })),
+      ...nodes.filter(node => node.parentId).map(item => ({ item, id: `edge_ind_${item.id}`, kind: 'indicator' })),
+    ];
+    return entries.filter(entry => selectedIds.has(entry.id));
+  }
+  const appearanceKey = (kind, name) => kind === 'indicator' ? `edge${name[0].toUpperCase()}${name.slice(1)}` : name;
+  const boundedAppearance = (value, min, max) => typeof value === 'number' && Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : undefined;
+  function commitAppearance() {
+    render();
+    pushHistory();
+    window.dispatchEvent(new CustomEvent('canvas-changed'));
+    window.dispatchEvent(new CustomEvent('selectionChange'));
+  }
+  document.addEventListener('connection-appearance-change', event => {
+    const change = event.detail || {};
+    const entries = selectedConnections();
+    if (!entries.length) return;
+    for (const { item, kind } of entries) {
+      const set = (name, value) => { if (value !== undefined) item[appearanceKey(kind, name)] = value; };
+      const heads = ['none', 'solid', 'open', 'circle', 'ring', 'square', 'square-open', 'diamond', 'diamond-open', 'bar'];
+      if (kind === 'covariance' && item.startHead == null && heads.includes(change.endHead)) set('startHead', item.arrowhead ?? 'none');
+      if (heads.includes(change.startHead)) set('startHead', change.startHead);
+      if (heads.includes(change.endHead)) set('arrowhead', change.endHead);
+      if (typeof change.color === 'string' && /^#[\da-f]{6}$/i.test(change.color)) set('color', change.color);
+      set('opacity', boundedAppearance(change.opacity, 0, 100));
+      set('strokeWidth', boundedAppearance(change.strokeWidth, 0.5, 20));
+      if (Object.hasOwn(connectionPatterns, change.linePattern)) set('strokeDasharray', connectionPatterns[change.linePattern]);
+      if (['straight', 'curved'].includes(change.shape)) {
+        set('pathShape', change.shape);
+        set('curved', change.shape === 'curved');
+        set('waypoints', []);
+        delete item.curveOffsetX;
+        delete item.curveOffsetY;
+      }
+    }
+    commitAppearance();
+  }, { signal });
+  const borderPatterns = { none: '', ...connectionPatterns };
+  function nodePaint(node, field, fallback) {
+    const value = node[field];
+    return value && (node.isText || node[`${field}Customized`] || !legacyNodePaint[node.isLatent ? 'latent' : 'indicator'][field].includes(value))
+      ? value : fallback;
+  }
+  const legacyNodePaint = {
+    latent: {
+      fill: ['#334155', '#1e293b', '#1e1b4b', '#e2e8f0', 'var(--canvas-latent-fill)'],
+      stroke: ['#1e293b', '#475569', '#94a3b8', 'none', 'var(--canvas-latent-stroke)'],
+    },
+    indicator: {
+      fill: ['#fef08a', '#451a03', 'var(--canvas-manifest-fill)'],
+      stroke: ['#ca8a04', '#b45309', 'var(--canvas-manifest-stroke)'],
+    },
+  };
+  function hasNodeBorder(node, stroke) {
+    return node.borderPattern !== 'none' && !['none', 'transparent'].includes(stroke) &&
+      Number(node.strokeWidth ?? (node.isText ? 0 : 1.5)) > 0;
+  }
+  function nodesInPaintOrder() {
+    return [...nodes].sort((a, b) => (a.appearanceOrder || 0) - (b.appearanceOrder || 0));
+  }
+  function canMoveLabelInside(node) {
+    return !node.isLatent || !!node.textInside || getConstructMetrics(node)?.r2 == null;
+  }
+  document.addEventListener('node-appearance-change', event => {
+    const change = event.detail || {};
+    const selection = nodes.filter(node => selectedIds.has(node.id));
+    if (!selection.length) return;
+    if (['top', 'bottom', 'left', 'right'].includes(change.alignNodes)) {
+      alignIndicators(change.alignNodes);
+      return;
+    }
+    if (change.layer === 'front' || change.layer === 'back') {
+      const ordered = nodesInPaintOrder();
+      const other = ordered.filter(node => !selectedIds.has(node.id));
+      const selected = ordered.filter(node => selectedIds.has(node.id));
+      const rearranged = change.layer === 'front' ? [...other, ...selected] : [...selected, ...other];
+      rearranged.forEach((node, index) => { node.appearanceOrder = index; });
+    }
+    for (const node of selection) {
+      const set = (field, value) => { if (value !== undefined) node[field] = value; };
+      const setOption = (field, options) => { if (options.includes(change[field])) node[field] = change[field]; };
+      for (const field of ['fill', 'stroke', 'color']) {
+        const color = change[field];
+        if ((field === 'fill' && color === 'transparent') || (typeof color === 'string' && /^#[a-f0-9]{6}$/i.test(color))) {
+          node[field] = color;
+          if (field !== 'color') node[`${field}Customized`] = true;
+        }
+      }
+      set('opacity', boundedAppearance(change.opacity, 0, 100));
+      set('fontSize', boundedAppearance(change.fontSize, 6, 96));
+      set('strokeWidth', boundedAppearance(change.strokeWidth, 0.5, 20));
+      if (Object.hasOwn(borderPatterns, change.borderPattern)) {
+        node.borderPattern = change.borderPattern;
+        if (change.borderPattern !== 'none') {
+          if (!hasNodeBorder(node, node.stroke)) node.strokeWidth = node.strokeWidth > 0 ? node.strokeWidth : 1.5;
+          if (node.isText && (!node.stroke || ['none', 'transparent'].includes(node.stroke))) {
+            node.stroke = '#64748b';
+          }
+        }
+      }
+      if (typeof change.fontFamily === 'string' && change.fontFamily.length <= 80) node.fontFamily = change.fontFamily;
+      for (const field of ['bold', 'italic', 'underline', 'strike']) {
+        if (typeof change[field] === 'boolean') node[field] = change[field];
+      }
+      if (selection.length === 1) {
+        set('x', boundedAppearance(change.x, -1e6, 1e6));
+        set('y', boundedAppearance(change.y, -1e6, 1e6));
+      }
+      if (node.isText) {
+        set('letterSpacing', boundedAppearance(change.letterSpacing, -2, 12));
+        set('lineSpacing', boundedAppearance(change.lineSpacing, 0.8, 3));
+        setOption('textCase', ['original', 'upper', 'lower', 'title']);
+        setOption('listStyle', ['none', 'bullet', 'number']);
+        setOption('textAlign', ['left', 'center', 'right', 'justify']);
+        setOption('verticalAlign', ['top', 'middle', 'bottom']);
+      } else {
+        setOption('shape', ['circle', 'rect', 'rounded', 'hexagon', 'octagon']);
+        setOption('textPosition', ['top', 'bottom', 'left', 'right']);
+        if (typeof change.textInside === 'boolean' && (!change.textInside || canMoveLabelInside(node))) {
+          node.textInside = change.textInside;
+        }
+      }
+    }
+    commitAppearance();
+  }, { signal });
+
   document.addEventListener('edge-color-change', (e) => {
     const color = e.detail?.color;
     if (color !== undefined) {
-      edges.filter(edge => selectedIds.has(edge.id)).forEach(edge => edge.color = color);
+      selectedPathEdges().forEach(edge => edge.color = color);
       moderatingEffects.filter(m => selectedIds.has(m.id)).forEach(m => m.color = color);
       gaussianCopulas.filter(gc => selectedIds.has(gc.id)).forEach(gc => gc.color = color);
       quadraticEffects.filter(qe => selectedIds.has(qe.id)).forEach(qe => qe.color = color);
@@ -1889,7 +2019,7 @@ export function initModelCanvas() {
   document.addEventListener('edge-line-style-change', (e) => {
     const style = e.detail?.style;
     if (style) {
-      edges.filter(edge => selectedIds.has(edge.id)).forEach(edge => {
+      selectedPathEdges().forEach(edge => {
         edge.curved = false;
         if (style === 'solid') edge.strokeDasharray = '';
         if (style === 'dashed') edge.strokeDasharray = '8 8';
@@ -1953,7 +2083,7 @@ export function initModelCanvas() {
   document.addEventListener('edge-arrowhead-change', (e) => {
     const arrowType = e.detail?.arrowhead;
     if (arrowType) {
-      edges.filter(edge => selectedIds.has(edge.id)).forEach(edge => edge.arrowhead = arrowType);
+      selectedPathEdges().forEach(edge => edge.arrowhead = arrowType);
       moderatingEffects.filter(m => selectedIds.has(m.id)).forEach(m => m.arrowhead = arrowType);
       gaussianCopulas.filter(gc => selectedIds.has(gc.id)).forEach(gc => gc.arrowhead = arrowType);
       quadraticEffects.filter(qe => selectedIds.has(qe.id)).forEach(qe => qe.arrowhead = arrowType);
@@ -1970,7 +2100,7 @@ export function initModelCanvas() {
     const w = e.detail?.width;
     if (w !== undefined) {
       const numW = parseFloat(w) || 1.5;
-      edges.filter(edge => selectedIds.has(edge.id)).forEach(edge => edge.strokeWidth = numW);
+      selectedPathEdges().forEach(edge => edge.strokeWidth = numW);
       moderatingEffects.filter(m => selectedIds.has(m.id)).forEach(m => m.strokeWidth = numW);
       gaussianCopulas.filter(gc => selectedIds.has(gc.id)).forEach(gc => gc.strokeWidth = numW);
       quadraticEffects.filter(qe => selectedIds.has(qe.id)).forEach(qe => qe.strokeWidth = numW);
@@ -2097,13 +2227,15 @@ export function initModelCanvas() {
 
   function setMode(newMode) {
     mode = newMode;
+    covarianceStart = null;
+    clearCovarianceGesture();
     if (mode !== 'connect') {
       if (typeof cancelTempConnecting === 'function') cancelTempConnecting();
     }
     if (mode !== 'moderation') {
       pendingModeratorNode = null;
     }
-    if (mode === 'connect' || mode === 'moderation' || mode === 'copula' || mode === 'quadratic') {
+    if (mode === 'connect' || mode === 'moderation' || mode === 'copula' || mode === 'quadratic' || mode === 'covariance') {
       svg.style.cursor = 'crosshair';
     } else if (mode === 'erase') {
       svg.style.cursor = 'crosshair';
@@ -2211,6 +2343,26 @@ export function initModelCanvas() {
     pt.y = clientY;
     const svgPt = pt.matrixTransform(zoomLayer.getScreenCTM().inverse());
     
+    if (regression) {
+      const target = varList.length === 1 ? nodes.find(n => n.isLatent && !n.isText &&
+        Math.hypot(n.x - svgPt.x, n.y - svgPt.y) <= NODE_R && !nodes.some(item => item.parentId === n.id)) : null;
+      let added = 0;
+      for (const name of new Set(varList)) {
+        if (nodes.some(n => !n.isLatent && !n.isText && n.label === name)) continue;
+        const variable = target || addNode(name, svgPt.x, svgPt.y + added * 100);
+        variable.label = name;
+        variable.indicatorsHidden = true;
+        nodes.push({ id: generateId(), label: name, isLatent: false, parentId: variable.id, x: variable.x + 205, y: variable.y });
+        added++;
+      }
+      if (added) {
+        render();
+        pushHistory();
+        window.dispatchEvent(new CustomEvent('canvas-changed'));
+      }
+      return;
+    }
+
     // Check if dropped on an existing latent node
     const targetNode = nodes.find(n => {
       if (n.isLatent === false || n.isText) return false;
@@ -2296,29 +2448,10 @@ export function initModelCanvas() {
   function createNodeShape(node, defaultW, defaultH, defaultFill, defaultStroke, isSelected) {
     let w = node.width || defaultW;
     let h = node.height || defaultH;
-    let shape = node.shape || (node.isLatent ? 'circle' : 'rect');
-    let fill = node.fill;
-    let stroke = node.stroke;
-    if (node.isLatent) {
-      if (!fill || fill === '#334155' || fill === '#1e293b' || fill === '#1e1b4b' || fill === '#e2e8f0' || (typeof fill === 'string' && fill.includes('var(--canvas-latent-fill)'))) {
-        fill = defaultFill;
-      }
-      if (!stroke || stroke === '#1e293b' || stroke === '#475569' || stroke === '#94a3b8' || stroke === 'none' || (typeof stroke === 'string' && stroke.includes('var(--canvas-latent-stroke)'))) {
-        stroke = defaultStroke;
-      }
-    } else if (node.isLatent === false && !node.isText) {
-      if (!node.fill || node.fill === '#fef08a' || node.fill === '#451a03' || (typeof node.fill === 'string' && node.fill.includes('var(--canvas-manifest-fill)'))) {
-        fill = defaultFill;
-      }
-      if (!node.stroke || node.stroke === '#ca8a04' || node.stroke === '#b45309' || (typeof node.stroke === 'string' && node.stroke.includes('var(--canvas-manifest-stroke)'))) {
-        stroke = defaultStroke;
-      }
-    } else {
-      fill = node.fill || defaultFill;
-      stroke = node.stroke || defaultStroke;
-    }
-    let strokeW = node.strokeWidth !== undefined ? String(node.strokeWidth) : (node.isText ? '0' : '1.5');
-    let sw = parseFloat(strokeW) || 0;
+    let shape = node.shape || (node.isLatent && !squareNodes ? 'circle' : 'rect');
+    const fill = nodePaint(node, 'fill', defaultFill);
+    const stroke = nodePaint(node, 'stroke', defaultStroke);
+    const sw = hasNodeBorder(node, stroke) ? Number(node.strokeWidth ?? 1.5) : 0;
     // To ensure the border expands strictly inwards (so it never overlaps arrowheads or outer boundary):
     let insetW = Math.max(0, sw / 2);
     let el;
@@ -2365,7 +2498,8 @@ export function initModelCanvas() {
     
     el.setAttribute('fill', fill);
     el.style.fill = fill;
-    const isDisconnectedLatent = node.isLatent && !node.isText && !isLatentConnectedInModel(node);
+    const isDisconnectedLatent = node.isLatent && !node.isText && !isLatentConnectedInModel(node) &&
+      !node.strokeCustomized && node.borderPattern === undefined && node.strokeWidth === undefined;
     if (isDisconnectedLatent) {
       el.setAttribute('stroke', '#ef4444');
       el.style.stroke = '#ef4444';
@@ -2374,10 +2508,13 @@ export function initModelCanvas() {
         el.setAttribute('stroke-dasharray', '4 2');
       }
     } else {
-      el.setAttribute('stroke', isSelected ? 'var(--color-accent)' : stroke);
-      el.style.stroke = isSelected ? 'var(--color-accent)' : stroke;
-      el.setAttribute('stroke-width', strokeW);
-      el.style.strokeWidth = strokeW;
+      el.setAttribute('stroke', stroke);
+      el.style.stroke = stroke;
+      el.setAttribute('stroke-width', String(sw));
+      el.style.strokeWidth = String(sw);
+      const dash = borderPatterns[node.borderPattern];
+      if (dash) el.setAttribute('stroke-dasharray', dash);
+      if (node.borderPattern === 'dotted') el.setAttribute('stroke-linecap', 'round');
     }
     return el;
   }
@@ -2386,9 +2523,25 @@ export function initModelCanvas() {
   let activeResults = (typeof window !== 'undefined' && window._canvasActiveResults) || null;
 
   function setCanvasResults(results) {
-    activeResults = results;
+    if (results?.algorithm === 'cbsem_ml') {
+      const paths = Object.create(null);
+      const loadings = Object.create(null);
+      const correlations = Object.create(null);
+      for (const output of results.parameters || []) {
+        if (output.kind === 'path') (paths[output.target_id] ||= Object.create(null))[output.source_id] = output.standardized;
+        if (output.kind === 'loading') (loadings[output.source_id] ||= Object.create(null))[output.target_id] = output.standardized;
+        if (output.kind === 'covariance') (correlations[output.target_id] ||= Object.create(null))[output.source_id] = output.standardized;
+      }
+      activeResults = {
+        structural: { path_coefficients: paths, r_squared: Object.fromEntries((results.r_squared || []).map(row => [row.id, row.r_squared])) },
+        measurement: { outer_loadings: loadings },
+        correlations,
+      };
+    } else {
+      activeResults = results?.diagram ?? results;
+    }
     if (typeof window !== 'undefined') {
-      window._canvasActiveResults = results;
+      window._canvasActiveResults = activeResults;
     }
     render();
   }
@@ -2835,7 +2988,8 @@ export function initModelCanvas() {
   }
 
   function getEdgeMidpointAndPoints(sNode, tNode, edge) {
-    const { x1, y1, x2, y2 } = getEdgeCoordinates(sNode, tNode, edge);
+    edge = routedConnection(edge, sNode, tNode);
+    const { x1, y1, x2, y2, control } = getEdgeCoordinates(sNode, tNode, edge);
     let midX = (x1 + x2) / 2;
     let midY = (y1 + y2) / 2;
     let segments = [];
@@ -2864,16 +3018,8 @@ export function initModelCanvas() {
         }
         acc += lens[i];
       }
-    } else if (edge.curved) {
-      const mx = (x1 + x2) / 2;
-      const my = (y1 + y2) / 2;
-      const dx = x2 - x1;
-      const dy = y2 - y1;
-      const len = Math.sqrt(dx * dx + dy * dy) || 1;
-      const curveVal = typeof edge.curvature === 'number' ? edge.curvature : 40;
-      const cx = mx + (-dy / len) * curveVal;
-      const cy = my + (dx / len) * curveVal;
-
+    } else if (control) {
+      const { x: cx, y: cy } = control;
       const samplePts = [];
       const steps = 10;
       for (let i = 0; i <= steps; i++) {
@@ -2959,21 +3105,12 @@ export function initModelCanvas() {
       }
     }
 
-    // Start point: on moderator construct boundary toward landing point
-    const mdx  = landX - modNode.x;
-    const mdy  = landY - modNode.y;
-    const mlen = Math.hypot(mdx, mdy) || 1;
-    const modR = (modNode.width ? modNode.width / 2 : NODE_R);
-    const startX = modNode.x + (mdx / mlen) * modR;
-    const startY = modNode.y + (mdy / mlen) * modR;
-
+    const route = { ...mod, curved: Boolean(mod.curved && !mod.waypoints?.length) };
+    const { x1: startX, y1: startY, control } = getEdgeCoordinates(modNode, { x: landX, y: landY }, route);
     let points = [{ x: startX, y: startY }, ...(mod.waypoints || []), { x: landX, y: landY }];
     let path = `M ${startX} ${startY}`;
-    if (mod.curved && !mod.waypoints?.length) {
-      const dx = landX - startX, dy = landY - startY, length = Math.hypot(dx, dy) || 1;
-      const curvature = typeof mod.curvature === 'number' ? mod.curvature : 40;
-      const cx = (startX + landX) / 2 - dy / length * curvature;
-      const cy = (startY + landY) / 2 + dx / length * curvature;
+    if (control) {
+      const { x: cx, y: cy } = control;
       path += ` Q ${cx} ${cy} ${landX} ${landY}`;
       points = Array.from({ length: 21 }, (_, i) => { const t = i / 20, u = 1 - t; return { x: u*u*startX + 2*u*t*cx + t*t*landX, y: u*u*startY + 2*u*t*cy + t*t*landY }; });
     } else {
@@ -3108,6 +3245,7 @@ export function initModelCanvas() {
   }
 
   function handleModerationOnEdge(edge, moderatorNode = null) {
+    if (!allowModeration || cbsem) return;
     const modNode = moderatorNode || pendingModeratorNode;
     if (!modNode) {
       try {
@@ -3172,6 +3310,7 @@ export function initModelCanvas() {
   }
 
   function handleModerationOnMod(parentMod, moderatorNode = null) {
+    if (family !== 'PLS-SEM' || cbsem) return;
     const modNode = moderatorNode || pendingModeratorNode;
     if (!modNode) {
       try {
@@ -3250,7 +3389,7 @@ export function initModelCanvas() {
     return true;
   }
 
-  function getEdgePolylineMidpoint(edge, x1, y1, x2, y2) {
+  function getEdgePolylineMidpoint(edge, x1, y1, x2, y2, control) {
     if (edge && edge.waypoints && edge.waypoints.length > 0) {
       const pts = [{ x: x1, y: y1 }, ...edge.waypoints, { x: x2, y: y2 }];
       let totalLen = 0;
@@ -3274,15 +3413,8 @@ export function initModelCanvas() {
         accumulated += segLens[i];
       }
       return { x: (x1 + x2) / 2, y: (y1 + y2) / 2 };
-    } else if (edge && edge.curved) {
-      const dx = x2 - x1;
-      const dy = y2 - y1;
-      const len = Math.hypot(dx, dy) || 1;
-      const curveVal = typeof edge.curvature === 'number' ? edge.curvature : 40;
-      const midX = (x1 + x2) / 2;
-      const midY = (y1 + y2) / 2;
-      const cx = midX + (-dy / len) * curveVal;
-      const cy = midY + (dx / len) * curveVal;
+    } else if (control) {
+      const { x: cx, y: cy } = control;
       return {
         x: 0.25 * x1 + 0.5 * cx + 0.25 * x2,
         y: 0.25 * y1 + 0.5 * cy + 0.25 * y2
@@ -3304,7 +3436,7 @@ export function initModelCanvas() {
     );
     if (!edge) return null;
 
-    const { x1, y1, x2, y2 } = getEdgeCoordinates(sNode, tNode, edge);
+    const { x1, y1, x2, y2, control } = getEdgeCoordinates(sNode, tNode, edge);
 
     const dx = x2 - x1;
     const dy = y2 - y1;
@@ -3319,7 +3451,7 @@ export function initModelCanvas() {
       (m.target === tNode.id || m.target === tId)
     );
 
-    const edgeMid = getEdgePolylineMidpoint(edge, x1, y1, x2, y2);
+    const edgeMid = getEdgePolylineMidpoint(edge, x1, y1, x2, y2, control);
     const midX = edgeMid.x;
     const midY = edgeMid.y;
 
@@ -3562,7 +3694,7 @@ export function initModelCanvas() {
     );
     if (!edge) return null;
 
-    const { x1, y1, x2, y2 } = getEdgeCoordinates(pNode, tNode, edge);
+    const { x1, y1, x2, y2, control } = getEdgeCoordinates(pNode, tNode, edge);
 
     const dx = x2 - x1;
     const dy = y2 - y1;
@@ -3570,7 +3702,7 @@ export function initModelCanvas() {
     const ux = dx / len;
     const uy = dy / len;
 
-    const edgeMid = getEdgePolylineMidpoint(edge, x1, y1, x2, y2);
+    const edgeMid = getEdgePolylineMidpoint(edge, x1, y1, x2, y2, control);
     const midX = edgeMid.x;
     const midY = edgeMid.y;
 
@@ -3907,19 +4039,103 @@ export function initModelCanvas() {
   }
 
 
+  function setControlRole(node) {
+    node.isControl = !node.isControl;
+    render();
+    pushHistory();
+    window.dispatchEvent(new CustomEvent('canvas-changed'));
+  }
+
+  function routedConnection(edge, source, target) {
+    if (edge.pathShape !== 'elbow' || Math.abs(source.x - target.x) < 1 || Math.abs(source.y - target.y) < 1) return edge;
+    const midpoint = (source.x + target.x) / 2;
+    return { ...edge, waypoints: [{ x: midpoint, y: source.y }, { x: midpoint, y: target.y }] };
+  }
+
+  function edgePathData({ x1, y1, x2, y2, control }, edge) {
+    if (edge.curved) {
+      return `M ${x1} ${y1} Q ${control.x} ${control.y} ${x2} ${y2}`;
+    }
+    const waypoints = (edge.waypoints || []).map(({ x, y }) => ` L ${x} ${y}`).join('');
+    return `M ${x1} ${y1}${waypoints} L ${x2} ${y2}`;
+  }
+
+  function covarianceNode(node) {
+    const size = node.isLatent !== false ? NODE_R * 2 : 64;
+    return { ...node, width: node.width || size, height: node.height || (node.isLatent !== false ? size : 24) };
+  }
+
+  function renderCovariance(pair) {
+    const left = nodes.find(node => node.id === pair.from);
+    const right = nodes.find(node => node.id === pair.to);
+    if (!left || !right) return;
+    const selected = selectedIds.has(pair.id);
+    const route = routedConnection(pair, left, right);
+    const d = edgePathData(getEdgeCoordinates(covarianceNode(left), covarianceNode(right), route), route);
+    const makePath = () => {
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', d);
+      path.setAttribute('fill', 'none');
+      return path;
+    };
+    let halo;
+    if (selected) {
+      halo = makePath();
+      halo.setAttribute('data-export-ui', 'true');
+      halo.classList.add('edge-halo');
+      halo.style.stroke = 'var(--color-accent, #6B4EE6)';
+      halo.style.strokeWidth = String(Number(pair.strokeWidth ?? 2) + 5);
+      halo.style.strokeOpacity = '0.45';
+      halo.style.strokeLinecap = 'round';
+      edgesLayer.appendChild(halo);
+    }
+    const path = makePath();
+    path.setAttribute('class', selected ? 'edge-path selected' : 'edge-path');
+    const color = pair.color || getComputedStyle(svg).getPropertyValue('--color-accent').trim() || '#6B4EE6';
+    path.style.stroke = color;
+    path.style.strokeWidth = String(pair.strokeWidth ?? 2);
+    path.style.strokeDasharray = pair.strokeDasharray ?? '5 4';
+    paintConnectionEnds(path, pair.startHead ?? pair.arrowhead, pair.arrowhead, color, pair.opacity, halo);
+    edgesLayer.appendChild(path);
+
+    const hit = makePath();
+    hit.classList.add('hit-path');
+    hit.setAttribute('data-export-ui', 'true');
+    hit.style.stroke = 'transparent';
+    hit.style.strokeWidth = '16';
+    hit.style.cursor = 'pointer';
+    const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+    const estimate = activeResults?.correlations?.[pair.from]?.[pair.to] ?? activeResults?.correlations?.[pair.to]?.[pair.from];
+    title.textContent = estimate == null ? `Covariance: ${left.label} ↔ ${right.label}` : `Model correlation: ${Number(estimate).toFixed(currentDecimalDigits)}`;
+    hit.appendChild(title);
+    hit.addEventListener('click', event => {
+      if (mode !== 'select' && mode !== 'erase') return;
+      event.stopPropagation();
+      if (!event.shiftKey || mode === 'erase') clearSelection();
+      selectedIds.add(pair.id);
+      if (mode === 'erase') deleteSelected();
+      else render();
+    });
+    hit.addEventListener('contextmenu', event => showContextMenu(event, pair.id));
+    edgesLayer.appendChild(hit);
+  }
+
+  let noteMeasurement;
   function render() {
+    document.getElementById('btn-regression-intercept')?.setAttribute('aria-pressed', String(regressionIntercept));
     if ((activeHoverNodeId && !nodes.some(n => n.id === activeHoverNodeId)) || !activeResults) {
       hideLatentHoverPopup(true);
     }
     nodesLayer.innerHTML = '';
     edgesLayer.innerHTML = '';
     
+    cbsemCovariances.forEach(renderCovariance);
     // Pre-calculate edge coordinates and anti-collision badge positions
     const edgesWithCoords = edges.map(edge => {
       const source = nodes.find(n => n.id === edge.sourceId);
       const target = nodes.find(n => n.id === edge.targetId);
       if (!source || !target) return null;
-      const { x1, y1, x2, y2 } = getEdgeCoordinates(source, target, edge);
+      const { x1, y1, x2, y2 } = getEdgeCoordinates(source, target, routedConnection(edge, source, target));
       const coef = getPathCoefficient(source, target);
       return {
         id: edge.id,
@@ -3940,37 +4156,22 @@ export function initModelCanvas() {
       const target = nodes.find(n => n.id === edge.targetId);
       if (!source || !target) return;
       
-      const { x1, y1, x2, y2 } = getEdgeCoordinates(source, target, edge);
+      const route = routedConnection(edge, source, target);
+      const coordinates = getEdgeCoordinates(source, target, route);
+      const { x1, y1, x2, y2, control } = coordinates;
       
       const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
       
-      let d = `M ${x1} ${y1}`;
-      if (edge.curved) {
-        const mx = (x1 + x2) / 2;
-        const my = (y1 + y2) / 2;
-        const dx = x2 - x1;
-        const dy = y2 - y1;
-        const len = Math.sqrt(dx*dx + dy*dy) || 1;
-        const curveVal = typeof edge.curvature === 'number' ? edge.curvature : 40;
-        const cx = mx + (-dy / len) * curveVal;
-        const cy = my + (dx / len) * curveVal;
-        d += ` Q ${cx} ${cy} ${x2} ${y2}`;
-      } else {
-        if (edge.waypoints && edge.waypoints.length > 0) {
-          edge.waypoints.forEach(wp => {
-            d += ` L ${wp.x} ${wp.y}`;
-          });
-        }
-        d += ` L ${x2} ${y2}`;
-      }
-      
+      const d = edgePathData(coordinates, route);
+
       const isSelected = selectedIds.has(edge.id);
       const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
       const defEdgeColor = isDark ? '#ffffff' : '#0f172a';
       const effectiveEdgeColor = edge.color || defEdgeColor;
 
+      let halo;
       if (isSelected) {
-        const halo = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        halo = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         halo.setAttribute('d', d);
         halo.setAttribute('data-export-ui', 'true');
         halo.classList.add('edge-halo');
@@ -3985,13 +4186,6 @@ export function initModelCanvas() {
       path.setAttribute('d', d);
       path.setAttribute('class', isSelected ? 'edge-path selected' : 'edge-path');
       
-      const arrowType = edge.arrowhead !== undefined ? edge.arrowhead : 'solid';
-      if (arrowType && arrowType !== 'none') {
-        const markerId = getOrCreateMarker(arrowType, effectiveEdgeColor);
-        path.setAttribute('marker-end', `url(#${markerId})`);
-      } else {
-        path.removeAttribute('marker-end');
-      }
 
       path.style.stroke = effectiveEdgeColor;
       path.style.color = effectiveEdgeColor;
@@ -4004,13 +4198,14 @@ export function initModelCanvas() {
       
       path.style.fill = 'none';
       path.style.cursor = 'pointer';
+      paintConnectionEnds(path, edge.startHead, edge.arrowhead ?? 'solid', effectiveEdgeColor, edge.opacity, halo);
       edgesLayer.appendChild(path);
       
       const clickPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
       clickPath.setAttribute('d', d);
       clickPath.setAttribute('data-export-ui', 'true');
       clickPath.classList.add('hit-path');
-      clickPath.style.stroke = 'rgba(0,0,0,0.01)';
+      clickPath.style.stroke = 'transparent';
       clickPath.style.strokeWidth = '16';
       clickPath.style.fill = 'none';
       clickPath.style.cursor = 'pointer';
@@ -4063,7 +4258,7 @@ export function initModelCanvas() {
         } else {
           clickPath.style.cursor = 'pointer';
           const hasExistingGc = gaussianCopulas.some(gc => (gc.source_construct === edge.sourceId || gc.source === edge.sourceId) && (gc.target_construct === edge.targetId || gc.target === edge.targetId));
-          const edgeMid = getEdgePolylineMidpoint(edge, x1, y1, x2, y2);
+          const edgeMid = getEdgePolylineMidpoint(route, x1, y1, x2, y2, control);
           const hoverMidX = edgeMid.x;
           const hoverMidY = edgeMid.y;
 
@@ -4105,7 +4300,7 @@ export function initModelCanvas() {
         } else {
           clickPath.style.cursor = 'pointer';
           const hasExistingQe = quadraticEffects.some(qe => (qe.predictor_construct === edge.sourceId || qe.predictor === edge.sourceId || qe.source === edge.sourceId) && (qe.target_construct === edge.targetId || qe.target === edge.targetId));
-          const edgeMid = getEdgePolylineMidpoint(edge, x1, y1, x2, y2);
+          const edgeMid = getEdgePolylineMidpoint(route, x1, y1, x2, y2, control);
           const hoverMidX = edgeMid.x;
           const hoverMidY = edgeMid.y;
 
@@ -4173,14 +4368,7 @@ export function initModelCanvas() {
               acc += lens[i];
             }
           } else if (edge.curved) {
-            const mx = (x1 + x2) / 2;
-            const my = (y1 + y2) / 2;
-            const dx = x2 - x1;
-            const dy = y2 - y1;
-            const len = Math.sqrt(dx * dx + dy * dy) || 1;
-            const curveVal = typeof edge.curvature === 'number' ? edge.curvature : 40;
-            const cx = mx + (-dy / len) * curveVal;
-            const cy = my + (dx / len) * curveVal;
+            const { x: cx, y: cy } = control;
             const invT = 1 - t;
             midX = invT * invT * x1 + 2 * invT * t * cx + t * t * x2;
             midY = invT * invT * y1 + 2 * invT * t * cy + t * t * y2;
@@ -4202,14 +4390,7 @@ export function initModelCanvas() {
               midY = (edge.waypoints[idx1].y + edge.waypoints[idx2].y) / 2;
             }
           } else if (edge.curved) {
-            const mx = (x1 + x2) / 2;
-            const my = (y1 + y2) / 2;
-            const dx = x2 - x1;
-            const dy = y2 - y1;
-            const len = Math.sqrt(dx * dx + dy * dy) || 1;
-            const curveVal = typeof edge.curvature === 'number' ? edge.curvature : 40;
-            const cx = mx + (-dy / len) * curveVal;
-            const cy = my + (dx / len) * curveVal;
+            const { x: cx, y: cy } = control;
             midX = 0.25 * x1 + 0.5 * cx + 0.25 * x2;
             midY = 0.25 * y1 + 0.5 * cy + 0.25 * y2;
           } else {
@@ -4265,11 +4446,9 @@ export function initModelCanvas() {
       // Draw handles if selected
       if (selectedIds.has(edge.id)) {
         if (edge.curved) {
-          const dx = x2 - x1, dy = y2 - y1, length = Math.hypot(dx, dy) || 1;
-          const curvature = typeof edge.curvature === 'number' ? edge.curvature : 40;
           const handle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-          handle.setAttribute('cx', (x1 + x2) / 2 - dy / length * curvature / 2);
-          handle.setAttribute('cy', (y1 + y2) / 2 + dx / length * curvature / 2);
+          handle.setAttribute('cx', (x1 + 2 * control.x + x2) / 4);
+          handle.setAttribute('cy', (y1 + 2 * control.y + y2) / 4);
           handle.setAttribute('r', 5);
           handle.setAttribute('fill', 'var(--color-accent, #6B4EE6)');
           handle.setAttribute('data-export-ui', 'true');
@@ -4336,8 +4515,9 @@ export function initModelCanvas() {
       const defModColor = isDark ? '#cbd5e1' : 'rgba(107, 78, 230, 0.75)';
       const effectiveModColor = mod.color || defModColor;
 
+      let halo;
       if (isSelected && mode !== 'copula') {
-        const halo = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        halo = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         halo.setAttribute('d', geo.path);
         halo.setAttribute('fill', 'none');
         halo.setAttribute('stroke', 'var(--color-accent, #6B4EE6)');
@@ -4359,13 +4539,7 @@ export function initModelCanvas() {
       dashLine.style.cursor = 'pointer';
       if (mode === 'copula') dashLine.style.pointerEvents = 'none';
 
-      const modArrow = mod.arrowhead !== undefined ? mod.arrowhead : 'open';
-      if (modArrow && modArrow !== 'none') {
-        const mId = getOrCreateMarker(modArrow, effectiveModColor);
-        dashLine.setAttribute('marker-end', `url(#${mId})`);
-      } else {
-        dashLine.removeAttribute('marker-end');
-      }
+      paintConnectionEnds(dashLine, mod.startHead, mod.arrowhead ?? 'open', effectiveModColor, mod.opacity, halo);
       edgesLayer.appendChild(dashLine);
 
       // 2. Landing Dot (small circle where dashed line lands on the path or parent arrow)
@@ -4378,7 +4552,7 @@ export function initModelCanvas() {
       dot.setAttribute('stroke-width', '1.5');
       dot.style.cursor = 'pointer';
       if (mode === 'copula') dot.style.pointerEvents = 'none';
-      edgesLayer.appendChild(dot);
+      if (mod.arrowhead === "none") edgesLayer.appendChild(dot);
 
       // 2b. If other moderations chain onto this moderation, render a midpoint dot where they connect
       const hasChildren = moderatingEffects.some(m => m.attachToModId === mod.id);
@@ -4404,7 +4578,7 @@ export function initModelCanvas() {
       hitPath.setAttribute('d', geo.path);
       hitPath.setAttribute('data-export-ui', 'true');
       hitPath.classList.add('hit-path');
-      hitPath.style.stroke = 'rgba(0,0,0,0.001)';
+      hitPath.style.stroke = 'transparent';
       hitPath.style.strokeWidth = '32';
       hitPath.style.fill = 'none';
       hitPath.style.cursor = 'pointer';
@@ -4583,8 +4757,9 @@ export function initModelCanvas() {
         d += ` L ${landX} ${landY}`;
       }
 
+      let haloLine;
       if (isSelected) {
-        const haloLine = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        haloLine = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         haloLine.setAttribute('d', d);
         haloLine.setAttribute('fill', 'none');
         haloLine.setAttribute('stroke', effectiveGcColor);
@@ -4616,17 +4791,12 @@ export function initModelCanvas() {
       dotLine.style.cursor = 'pointer';
 
       const gcArrow = gc.arrowhead !== undefined ? gc.arrowhead : 'none';
-      if (gcArrow && gcArrow !== 'none') {
-        const mId = getOrCreateMarker(gcArrow, effectiveGcColor);
-        dotLine.setAttribute('marker-end', `url(#${mId})`);
-      } else {
-        dotLine.removeAttribute('marker-end');
-      }
+      paintConnectionEnds(dotLine, gc.startHead, gcArrow, effectiveGcColor, gc.opacity, haloLine);
       edgesLayer.appendChild(dotLine);
 
       // 2. Landing dot on the path midpoint (if not using arrowhead marker)
       let landDot = null;
-      if (!gcArrow || gcArrow === 'none' || gcArrow === 'circle') {
+      if (!gcArrow || gcArrow === 'none') {
         landDot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
         landDot.setAttribute('cx', landX);
         landDot.setAttribute('cy', landY);
@@ -4643,7 +4813,7 @@ export function initModelCanvas() {
       hitPath.setAttribute('d', d);
       hitPath.setAttribute('data-export-ui', 'true');
       hitPath.classList.add('hit-path');
-      hitPath.style.stroke = 'rgba(0,0,0,0.001)';
+      hitPath.style.stroke = 'transparent';
       hitPath.style.strokeWidth = '24';
       hitPath.style.fill = 'none';
       hitPath.style.cursor = 'pointer';
@@ -4673,6 +4843,7 @@ export function initModelCanvas() {
       const gcGroup = document.createElementNS('http://www.w3.org/2000/svg', 'g');
       gcGroup.setAttribute('class', isSelected ? 'copula-node selected' : 'copula-node');
       gcGroup.style.cursor = 'move';
+      if (gc.opacity != null) gcGroup.style.opacity = String(gc.opacity / 100);
 
       const gcCircle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
       gcCircle.setAttribute('cx', nodeX);
@@ -4951,8 +5122,9 @@ export function initModelCanvas() {
           d += ` L ${landX} ${landY}`;
         }
 
+        let halo;
         if (isSelected) {
-          const halo = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          halo = document.createElementNS('http://www.w3.org/2000/svg', 'path');
           halo.setAttribute('d', d);
           halo.setAttribute('fill', 'none');
           halo.setAttribute('stroke', effectiveQeColor);
@@ -4971,16 +5143,11 @@ export function initModelCanvas() {
         if (qeDasharray) arcPath.setAttribute('stroke-dasharray', qeDasharray);
         else arcPath.removeAttribute('stroke-dasharray');
 
-        if (qeArrow && qeArrow !== 'none') {
-          const mId = getOrCreateMarker(qeArrow, effectiveQeColor);
-          arcPath.setAttribute('marker-end', `url(#${mId})`);
-        } else {
-          arcPath.removeAttribute('marker-end');
-        }
+        paintConnectionEnds(arcPath, qe.startHead, qeArrow, effectiveQeColor, qe.opacity, halo);
         edgesLayer.appendChild(arcPath);
 
         let landDot = null;
-        if (!qeArrow || qeArrow === 'none' || qeArrow === 'circle') {
+        if (!qeArrow || qeArrow === 'none') {
           landDot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
           landDot.setAttribute('cx', landX);
           landDot.setAttribute('cy', landY);
@@ -5105,8 +5272,9 @@ export function initModelCanvas() {
         }
         d += ` L ${landX} ${landY}`;
 
+        let haloLine;
         if (isSelected) {
-          const haloLine = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          haloLine = document.createElementNS('http://www.w3.org/2000/svg', 'path');
           haloLine.setAttribute('d', d);
           haloLine.setAttribute('fill', 'none');
           haloLine.setAttribute('stroke', effectiveQeColor);
@@ -5137,17 +5305,12 @@ export function initModelCanvas() {
         dotLine.style.fill = 'none';
         dotLine.style.cursor = 'pointer';
 
-        if (qeArrow && qeArrow !== 'none') {
-          const mId = getOrCreateMarker(qeArrow, effectiveQeColor);
-          dotLine.setAttribute('marker-end', `url(#${mId})`);
-        } else {
-          dotLine.removeAttribute('marker-end');
-        }
+        paintConnectionEnds(dotLine, qe.startHead, qeArrow, effectiveQeColor, qe.opacity, haloLine);
         edgesLayer.appendChild(dotLine);
 
         // Landing dot on the path midpoint
         let landDot = null;
-        if (!qeArrow || qeArrow === 'none' || qeArrow === 'circle') {
+        if (!qeArrow || qeArrow === 'none') {
           landDot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
           landDot.setAttribute('cx', landX);
           landDot.setAttribute('cy', landY);
@@ -5175,6 +5338,7 @@ export function initModelCanvas() {
         const qeGroup = document.createElementNS('http://www.w3.org/2000/svg', 'g');
         qeGroup.setAttribute('class', 'quadratic-node-group');
         qeGroup.style.cursor = 'move';
+        if (qe.opacity != null) qeGroup.style.opacity = String(qe.opacity / 100);
 
         const qeCircle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
         qeCircle.setAttribute('cx', nodeX);
@@ -5370,10 +5534,11 @@ export function initModelCanvas() {
     });
 
     // Nodes
-    nodes.forEach(node => {
+    nodesInPaintOrder().forEach(node => {
       const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
       g.setAttribute('transform', `translate(${node.x}, ${node.y})`);
       g.setAttribute('class', 'construct-node');
+      g.dataset.canvasNodeId = node.id;
       g.setAttribute('data-id', node.id);
       g.setAttribute('pointer-events', 'all');
       g.style.pointerEvents = 'all';
@@ -5493,11 +5658,16 @@ export function initModelCanvas() {
             event.preventDefault(); event.stopPropagation();
             if (!indicators.length) return;
             if (toggleIndicatorVisibility(nodes, node.id, selectedIds)) {
+              const restoreFocus = document.activeElement === visibility;
               pushHistory();
               render();
+              if (restoreFocus) nodesLayer.querySelector(`[data-id="${node.id}"] .canvas-indicator-toggle`)?.focus();
             }
           };
-          visibility.addEventListener('mousedown', event => event.stopPropagation());
+          const stopVisibilityDrag = (event) => { event.preventDefault(); event.stopPropagation(); };
+          visibility.addEventListener('pointerdown', stopVisibilityDrag);
+          visibility.addEventListener('mousedown', stopVisibilityDrag);
+          visibility.addEventListener('dblclick', stopVisibilityDrag);
           visibility.addEventListener('click', toggleIndicators);
           visibility.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') toggleIndicators(event); });
           visibilityControl = visibility;
@@ -5642,63 +5812,61 @@ export function initModelCanvas() {
         }
         if (visibilityControl) g.appendChild(visibilityControl);
       } else if (node.isText) {
-        const rectBox = node.rectBox || {width: 100, height: 40};
-        
-        // Background shape for text box
-        const shapeEl = createNodeShape(node, rectBox.width, rectBox.height, node.fill || 'transparent', node.stroke || 'transparent', isSelected);
+        const dimensions = node.rectBox || { width: 100, height: 40 };
+        const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+        const fontSize = Number(node.fontSize) || 14;
+        const width = Math.max(1, dimensions.width - 16);
+        const align = node.textAlign || 'center';
+        const letterSpacing = node.letterSpacing ?? 0;
+        const family = node.fontFamily || getComputedStyle(svg).getPropertyValue('--font-sans').trim() || 'sans-serif';
+        noteMeasurement ??= document.createElement('canvas').getContext('2d');
+        if (noteMeasurement) {
+          noteMeasurement.font = `${node.italic ? 'italic ' : ''}${node.bold ? 'bold ' : ''}${fontSize}px ${family}`;
+        }
+        const { lines, lineHeight } = layoutCanvasNote(node.label, { ...node, width, fontSize },
+          value => noteMeasurement?.measureText(value).width ?? value.length * fontSize * 0.55);
+        const blockHeight = (lines.length - 1) * lineHeight;
+        const rectBox = { width: dimensions.width, height: Math.max(dimensions.height, blockHeight + fontSize + 16) };
+        const shapeEl = createNodeShape(node, rectBox.width, rectBox.height, 'transparent', 'transparent', isSelected);
         shapeEl.setAttribute('pointer-events', 'all');
-        shapeEl.style.pointerEvents = 'all';
-        if (!node.stroke && !isSelected) shapeEl.setAttribute('stroke', 'transparent');
         g.appendChild(shapeEl);
 
-        // Text Note Rendering
-        const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-        text.textContent = node.label;
+        const firstY = node.verticalAlign === 'top' ? -rectBox.height / 2 + 8 + fontSize / 2
+          : node.verticalAlign === 'bottom' ? rectBox.height / 2 - 8 - fontSize / 2 - blockHeight : -blockHeight / 2;
 
-        const textAlign = node.textAlign || 'center';
-        const verticalAlign = node.verticalAlign || 'middle';
-        const padX = 8;
-        const padY = 8;
-
-        if (textAlign === 'left') {
-          text.setAttribute('x', -rectBox.width / 2 + padX);
-          text.setAttribute('text-anchor', 'start');
-        } else if (textAlign === 'right') {
-          text.setAttribute('x', rectBox.width / 2 - padX);
-          text.setAttribute('text-anchor', 'end');
-        } else if (textAlign === 'justify') {
-          text.setAttribute('x', -rectBox.width / 2 + padX);
-          text.setAttribute('text-anchor', 'start');
-        } else {
-          // center
-          text.setAttribute('x', '0');
-          text.setAttribute('text-anchor', 'middle');
-        }
-
-        const fontSizeNum = Number(node.fontSize) || 14;
-        if (verticalAlign === 'top') {
-          text.setAttribute('y', -rectBox.height / 2 + padY + fontSizeNum * 0.85);
-          text.setAttribute('dominant-baseline', 'alphabetic');
-        } else if (verticalAlign === 'bottom') {
-          text.setAttribute('y', rectBox.height / 2 - padY);
-          text.setAttribute('dominant-baseline', 'alphabetic');
-        } else {
-          // middle
-          text.setAttribute('y', '0');
-          text.setAttribute('dominant-baseline', 'central');
-        }
-
-        text.setAttribute('fill', node.color || 'var(--color-text-primary)');
-        text.setAttribute('font-size', String(fontSizeNum));
+        text.setAttribute('font-size', String(fontSize));
+        text.setAttribute('font-family', node.fontFamily || 'var(--font-sans)');
+        text.setAttribute('letter-spacing', String(letterSpacing));
         if (node.bold) text.setAttribute('font-weight', 'bold');
         if (node.italic) text.setAttribute('font-style', 'italic');
-        if (node.underline) text.setAttribute('text-decoration', 'underline');
-        text.setAttribute('font-family', node.fontFamily || 'var(--font-sans)');
-        text.setAttribute('pointer-events', 'none');
-        text.style.pointerEvents = 'none';
+        const decorations = [node.underline && 'underline', node.strike && 'line-through'].filter(Boolean);
+        if (decorations.length) text.setAttribute('text-decoration', decorations.join(' '));
+        text.setAttribute('fill', node.color || 'var(--color-text-primary)');
+        text.setAttribute('dominant-baseline', 'central');
+        for (const [index, line] of lines.entries()) {
+          const span = document.createElementNS('http://www.w3.org/2000/svg', 'tspan');
+          const contentWidth = line.width + line.indent;
+          const left = align === 'center' ? -contentWidth / 2 : align === 'right' ? width / 2 - contentWidth : -width / 2;
+          const y = firstY + index * lineHeight;
+          if (line.marker) {
+            const marker = document.createElementNS('http://www.w3.org/2000/svg', 'tspan');
+            marker.setAttribute('x', String(left));
+            marker.setAttribute('y', String(y));
+            marker.textContent = line.marker.trimEnd();
+            text.appendChild(marker);
+          }
+          span.setAttribute('x', String(left + line.indent));
+          span.setAttribute('y', String(y));
+          const gaps = line.text.split(' ').length - 1;
+          if (align === 'justify' && !line.final && gaps > 0) {
+            span.setAttribute('word-spacing', String(Math.max(0, (width - contentWidth) / gaps)));
+          }
+          span.textContent = line.text;
+          text.appendChild(span);
+        }
         if (node._isRenaming) text.style.visibility = 'hidden';
         g.appendChild(text);
-        
+
         if (isSelected) {
           const gap = 8;
           const selShape = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
@@ -5711,6 +5879,8 @@ export function initModelCanvas() {
           selShape.setAttribute('stroke', 'var(--color-accent, #6B4EE6)');
           selShape.setAttribute('stroke-width', '2');
           selShape.setAttribute('stroke-dasharray', '6 6');
+          selShape.setAttribute('data-export-ui', 'true');
+          selShape.style.pointerEvents = 'none';
           g.appendChild(selShape);
           
           // Resize handle
@@ -5721,6 +5891,7 @@ export function initModelCanvas() {
           handle.setAttribute('height', '8');
           handle.setAttribute('fill', 'var(--color-accent, #6B4EE6)');
           handle.style.cursor = 'se-resize';
+          handle.setAttribute('data-export-ui', 'true');
           handle.addEventListener('mousedown', (e) => {
             e.stopPropagation();
             resizingNode = node;
@@ -5733,7 +5904,6 @@ export function initModelCanvas() {
           });
           g.appendChild(handle);
         }
-        g.appendChild(text);
       } else {
         // Indicator
         g.setAttribute('data-export-indicator', 'true');
@@ -5767,6 +5937,8 @@ export function initModelCanvas() {
           selShape.setAttribute('stroke', node.isMissingInDataset ? '#ef4444' : 'var(--color-accent, #6B4EE6)');
           selShape.setAttribute('stroke-width', '2');
           selShape.setAttribute('stroke-dasharray', '6 6');
+          selShape.setAttribute('data-export-ui', 'true');
+          selShape.setAttribute('pointer-events', 'none');
           g.appendChild(selShape);
           
           // Resize handle
@@ -5777,6 +5949,7 @@ export function initModelCanvas() {
           handle.setAttribute('height', '8');
           handle.setAttribute('fill', node.isMissingInDataset ? '#ef4444' : 'var(--color-accent, #6B4EE6)');
           handle.style.cursor = 'se-resize';
+          handle.setAttribute('data-export-ui', 'true');
           handle.addEventListener('mousedown', (e) => {
             e.stopPropagation();
             resizingNode = node;
@@ -5880,34 +6053,19 @@ export function initModelCanvas() {
             };
             const source = isFormative ? node : parent;
             const target = isFormative ? parent : node;
-            const { x1, y1, x2, y2 } = getEdgeCoordinates(source, target, indEdgeObj);
-
-            let d = `M ${x1} ${y1}`;
-            if (node.edgeCurved) {
-              const mx = (x1 + x2) / 2;
-              const my = (y1 + y2) / 2;
-              const dx = x2 - x1;
-              const dy = y2 - y1;
-              const len = Math.sqrt(dx*dx + dy*dy) || 1;
-              const cx = mx + (-dy / len) * 30;
-              const cy = my + (dx / len) * 30;
-              d += ` Q ${cx} ${cy} ${x2} ${y2}`;
-            } else {
-              if (indEdgeObj.waypoints && indEdgeObj.waypoints.length > 0) {
-                indEdgeObj.waypoints.forEach(wp => {
-                  d += ` L ${wp.x} ${wp.y}`;
-                });
-              }
-              d += ` L ${x2} ${y2}`;
-            }
+            const route = routedConnection({ ...indEdgeObj, pathShape: node.edgePathShape, curved: node.edgeCurved, curvature: 30 }, source, target);
+            const coordinates = getEdgeCoordinates(source, target, route);
+            const { x1, y1, x2, y2 } = coordinates;
+            const d = edgePathData(coordinates, route);
 
             const isIndEdgeSelected = selectedIds.has(indEdgeId) || isSelected;
             const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
             const defIndColor = isDark ? '#cbd5e1' : 'var(--canvas-edge-stroke)';
             const effectiveIndColor = node.edgeColor || defIndColor;
 
+            let halo;
             if (isIndEdgeSelected) {
-              const halo = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+              halo = document.createElementNS('http://www.w3.org/2000/svg', 'path');
               halo.setAttribute('data-export-indicator', 'true');
               halo.setAttribute('d', d);
               halo.setAttribute('fill', 'none');
@@ -5930,20 +6088,16 @@ export function initModelCanvas() {
             }
             const childInds = nodes.filter(n => n.parentId === parent.id && !n.isLatent);
             const isSingleItem = childInds.length === 1;
-            const indArrow = isSingleItem ? 'none' : (node.edgeArrowhead || 'solid');
-            if (indArrow !== 'none') {
-              const mId = getOrCreateMarker(indArrow, effectiveIndColor);
-              path.setAttribute('marker-end', `url(#${mId})`);
-            } else {
-              path.removeAttribute('marker-end');
-            }
+            const indArrow = node.edgeArrowhead ?? (isSingleItem ? 'none' : 'solid');
+            paintConnectionEnds(path, node.edgeStartHead, indArrow, effectiveIndColor, node.edgeOpacity, halo);
             path.style.fill = 'none';
             edgesLayer.appendChild(path);
 
             const clickPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
             clickPath.setAttribute('data-export-indicator', 'true');
             clickPath.setAttribute('d', d);
-            clickPath.style.stroke = 'rgba(0,0,0,0.01)';
+            clickPath.style.stroke = 'transparent';
+            clickPath.setAttribute('data-export-ui', 'true');
             clickPath.style.strokeWidth = '16';
             clickPath.style.fill = 'none';
             clickPath.style.cursor = 'pointer';
@@ -6104,229 +6258,19 @@ export function initModelCanvas() {
         }, 30);
       });
 
+      if (node.opacity != null && node.opacity !== 100) {
+        const content = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+        content.setAttribute('data-node-appearance', 'true');
+        content.style.opacity = String(node.opacity / 100);
+        for (const child of [...g.children]) {
+          if (!child.hasAttribute('data-export-ui')) content.appendChild(child);
+        }
+        g.prepend(content);
+      }
       nodesLayer.appendChild(g);
     });
 
-    const nodeFormattingTools = document.getElementById('node-formatting-tools');
-    const edgeFormattingTools = document.getElementById('edge-formatting-tools');
-    const formattingDivider = document.getElementById('formatting-divider');
-    const containerAlign = document.getElementById('container-align');
-    const containerTextboxAlign = document.getElementById('container-textbox-align');
-    const containerStyle = document.getElementById('container-style');
-    const containerColors = document.getElementById('container-colors');
-    const containerText = document.getElementById('container-text');
-
-    if (selectedIds.size === 1) {
-      const selectedId = Array.from(selectedIds)[0];
-      const selectedNode = nodes.find(n => n.id === selectedId);
-      const selectedEdge = edges.find(e => e.id === selectedId) ||
-                           moderatingEffects.find(m => m.id === selectedId) ||
-                           gaussianCopulas.find(g => g.id === selectedId) ||
-                           quadraticEffects.find(q => q.id === selectedId) ||
-                           (selectedId.startsWith('edge_ind_') ? { id: selectedId } : null);
-      
-      if (selectedNode) {
-        if (formattingDivider) formattingDivider.style.display = 'block';
-        if (nodeFormattingTools) nodeFormattingTools.style.display = 'flex';
-        if (edgeFormattingTools) edgeFormattingTools.style.display = 'none';
-
-        if (selectedNode.isLatent && !selectedNode.isText) {
-          // Latent Variable selected: extend toolbar with Align, Style/Shape, Colors, Typography
-          if (containerAlign) containerAlign.style.display = 'block';
-          if (containerTextboxAlign) containerTextboxAlign.style.display = 'none';
-          if (containerStyle) containerStyle.style.display = 'block';
-          if (containerColors) containerColors.style.display = 'block';
-          if (containerText) containerText.style.display = 'block';
-        } else if (selectedNode.isText) {
-          // Text Note selected: hide indicator align, show textbox text align, hide shape
-          if (containerAlign) containerAlign.style.display = 'none';
-          if (containerTextboxAlign) containerTextboxAlign.style.display = 'block';
-          if (containerStyle) containerStyle.style.display = 'none';
-          if (containerColors) containerColors.style.display = 'block';
-          if (containerText) containerText.style.display = 'block';
-        } else {
-          // Indicator selected: extend toolbar with Align, Style/Shape, Colors, Typography
-          if (containerAlign) containerAlign.style.display = 'block';
-          if (containerTextboxAlign) containerTextboxAlign.style.display = 'none';
-          if (containerStyle) containerStyle.style.display = 'block';
-          if (containerColors) containerColors.style.display = 'block';
-          if (containerText) containerText.style.display = 'block';
-        }
-
-        const pickerFill = document.getElementById('picker-fill');
-        const pickerBorder = document.getElementById('picker-border');
-        const pickerText = document.getElementById('picker-text');
-        const inputFont = document.getElementById('input-font-size');
-        const rowTextInside = document.getElementById('row-text-inside');
-        const textInsideLabel = document.getElementById('text-inside-label');
-        
-        if (pickerFill) {
-          let defFill = '#334155';
-          if (selectedNode.isText) defFill = '#ffffff';
-          else if (selectedNode.isLatent === false) defFill = '#fef08a';
-          pickerFill.value = selectedNode.fill || defFill;
-        }
-        if (pickerBorder) {
-          let defStroke = 'transparent';
-          if (selectedNode.isText) defStroke = '#ffffff';
-          else if (selectedNode.isLatent === false) defStroke = '#ca8a04';
-          pickerBorder.value = selectedNode.stroke || defStroke;
-        }
-        if (pickerText) {
-          let defText = '#1e293b';
-          if (selectedNode.isText) defText = '#0f172a';
-          else if (selectedNode.isLatent === false) defText = '#422006';
-          else if (selectedNode.isLatent) defText = '#ffffff';
-          pickerText.value = selectedNode.color || defText;
-        }
-        if (inputFont) inputFont.value = selectedNode.fontSize || 14;
-        
-        if (rowTextInside) {
-          if (!selectedNode.isText) {
-            rowTextInside.style.display = 'flex';
-            let isInside = false;
-            let canMoveInside = true;
-            let disableReason = '';
-
-            if (selectedNode.isLatent) {
-              isInside = !!selectedNode.textInside;
-              const metrics = getConstructMetrics(selectedNode);
-              const hasR2 = !!(metrics && metrics.r2 !== null && metrics.r2 !== undefined);
-              if (hasR2 && !isInside) {
-                canMoveInside = false;
-                disableReason = 'Move inside disabled: R² result is displayed inside construct';
-              }
-            } else {
-              // Indicator: default is inside
-              isInside = selectedNode.textInside !== undefined ? selectedNode.textInside : true;
-            }
-
-            const containerOutsidePos = document.getElementById('container-text-outside-pos');
-            const btnTextInside = rowTextInside.querySelector('button[data-action="text-inside"]');
-
-            if (isInside) {
-              if (containerOutsidePos) containerOutsidePos.style.display = 'none';
-              if (btnTextInside) {
-                btnTextInside.style.width = '100%';
-                btnTextInside.style.flex = 'none';
-              }
-              if (textInsideLabel) {
-                textInsideLabel.textContent = 'Move Outside';
-              }
-            } else {
-              if (containerOutsidePos) {
-                containerOutsidePos.style.display = 'flex';
-                const currentPos = selectedNode.textPosition || 'bottom';
-                containerOutsidePos.querySelectorAll('button[data-action^="text-pos-"]').forEach(btn => {
-                  const btnPos = btn.getAttribute('data-action').replace('text-pos-', '');
-                  if (btnPos === currentPos) {
-                    btn.style.background = 'var(--color-accent-subtle, rgba(79, 70, 229, 0.12))';
-                    btn.style.color = 'var(--color-accent, #4f46e5)';
-                  } else {
-                    btn.style.background = 'transparent';
-                    btn.style.color = 'var(--color-text-secondary, #64748b)';
-                  }
-                });
-              }
-              if (btnTextInside) {
-                btnTextInside.style.width = 'auto';
-                btnTextInside.style.flex = '1';
-              }
-              if (textInsideLabel) {
-                textInsideLabel.textContent = 'Move Inside';
-              }
-            }
-
-            if (btnTextInside) {
-              if (!canMoveInside) {
-                btnTextInside.disabled = true;
-                btnTextInside.style.opacity = '0.35';
-                btnTextInside.style.cursor = 'not-allowed';
-                btnTextInside.title = disableReason;
-              } else {
-                btnTextInside.disabled = false;
-                btnTextInside.style.opacity = '1';
-                btnTextInside.style.cursor = 'pointer';
-                btnTextInside.title = isInside ? 'Move text label outside' : 'Move text label inside';
-              }
-            }
-          } else {
-            rowTextInside.style.display = 'none';
-          }
-        }
-        
-        const btnBold = document.querySelector('.tb-font-btn[data-action="text-bold"]');
-        const btnItalic = document.querySelector('.tb-font-btn[data-action="text-italic"]');
-        const btnUnderline = document.querySelector('.tb-font-btn[data-action="text-underline"]');
-        if (btnBold) {
-          btnBold.style.background = selectedNode.bold ? 'rgba(79, 70, 229, 0.1)' : 'transparent';
-          btnBold.style.color = selectedNode.bold ? '#4f46e5' : 'inherit';
-        }
-        if (btnItalic) {
-          btnItalic.style.background = selectedNode.italic ? 'rgba(79, 70, 229, 0.1)' : 'transparent';
-          btnItalic.style.color = selectedNode.italic ? '#4f46e5' : 'inherit';
-        }
-        if (btnUnderline) {
-          btnUnderline.style.background = selectedNode.underline ? 'rgba(79, 70, 229, 0.1)' : 'transparent';
-          btnUnderline.style.color = selectedNode.underline ? '#4f46e5' : 'inherit';
-        }
-
-        document.querySelectorAll('.tb-font-size-label').forEach(el => {
-          if (el.tagName === 'INPUT') {
-            el.value = `${selectedNode.fontSize || 14}px`;
-          } else {
-            el.textContent = (selectedNode.fontSize || 14) + (el.textContent.includes('px') ? 'px' : '');
-          }
-        });
-        
-        const inputFontFamily = document.getElementById('input-font-family');
-        if (inputFontFamily) {
-          inputFontFamily.value = selectedNode.fontFamily || 'Inter';
-        }
-
-        if (window.syncColorPickers) {
-          window.syncColorPickers(pickerFill?.value, pickerBorder?.value, pickerText?.value);
-        }
-        document.dispatchEvent(new CustomEvent('selectionChange'));
-        window.dispatchEvent(new CustomEvent('selectionChange'));
-      } else if (selectedEdge) {
-        if (formattingDivider) formattingDivider.style.display = 'block';
-        if (nodeFormattingTools) nodeFormattingTools.style.display = 'none';
-        if (edgeFormattingTools) edgeFormattingTools.style.display = 'flex';
-        document.dispatchEvent(new CustomEvent('selectionChange'));
-        window.dispatchEvent(new CustomEvent('selectionChange'));
-      }
-    } else if (selectedIds.size > 1) {
-      const selectedNodes = nodes.filter(n => selectedIds.has(n.id));
-      const selectedEdgesList = [...edges, ...moderatingEffects, ...gaussianCopulas, ...quadraticEffects].filter(e => selectedIds.has(e.id));
-      const selectedIndicatorEdges = nodes.some(n => selectedIds.has(`edge_ind_${n.id}`));
-      if (selectedNodes.length > 0 && selectedEdgesList.length === 0 && !selectedIndicatorEdges) {
-        if (formattingDivider) formattingDivider.style.display = 'block';
-        if (nodeFormattingTools) nodeFormattingTools.style.display = 'flex';
-        if (edgeFormattingTools) edgeFormattingTools.style.display = 'none';
-        const allText = selectedNodes.every(n => n.isText);
-        if (containerAlign) containerAlign.style.display = allText ? 'none' : 'block';
-        if (containerTextboxAlign) containerTextboxAlign.style.display = allText ? 'block' : 'none';
-        const hasLatent = selectedNodes.some(n => n.isLatent && !n.isText);
-        if (containerStyle) containerStyle.style.display = hasLatent ? 'block' : 'none';
-        if (containerColors) containerColors.style.display = 'block';
-        if (containerText) containerText.style.display = 'block';
-      } else if ((selectedEdgesList.length > 0 || selectedIndicatorEdges) && selectedNodes.length === 0) {
-        if (formattingDivider) formattingDivider.style.display = 'block';
-        if (nodeFormattingTools) nodeFormattingTools.style.display = 'none';
-        if (edgeFormattingTools) edgeFormattingTools.style.display = 'flex';
-      } else {
-        if (formattingDivider) formattingDivider.style.display = 'none';
-        if (nodeFormattingTools) nodeFormattingTools.style.display = 'none';
-        if (edgeFormattingTools) edgeFormattingTools.style.display = 'none';
-      }
-    } else {
-      // DEFAULT (0 items selected): only show up to Textbox and Undo/Redo
-      if (formattingDivider) formattingDivider.style.display = 'none';
-      if (nodeFormattingTools) nodeFormattingTools.style.display = 'none';
-      if (edgeFormattingTools) edgeFormattingTools.style.display = 'none';
-    }
-
+    window.dispatchEvent(new CustomEvent('canvas-appearance-selection'));
     updateToolbarAndHudStates();
   }
 
@@ -6422,6 +6366,95 @@ export function initModelCanvas() {
     svg.style.cursor = (mode === 'connect' || mode === 'moderation') ? 'crosshair' : '';
   }
 
+  function clearCovarianceGesture() {
+    covarianceGesture = null;
+    covariancePreview?.remove();
+    covariancePreview = null;
+    if (mode === 'covariance') svg.style.cursor = 'crosshair';
+  }
+
+  function covarianceDropTarget(event) {
+    const hit = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-canvas-node-id]');
+    return hit && nodesLayer.contains(hit) ? nodes.find(node => node.id === hit.dataset.canvasNodeId) : undefined;
+  }
+
+  function covarianceError(source, target, allowRemoval = false) {
+    if (!source) return null;
+    const hasIncomingPath = node => edges.some(edge => edge.targetId === node.id &&
+      nodes.some(parent => parent.id === edge.sourceId && parent.isLatent !== false && !parent.isText));
+    const endogenousMessage = 'Covariances require two factors without incoming structural paths.';
+    if (!target) return hasIncomingPath(source) ? endogenousMessage : null;
+    if (source.id === target.id) return 'Choose two different factors.';
+    if (target.isLatent === false || target.isText) return 'Covariances connect factors, not indicators or notes.';
+    const exists = cbsemCovariances.some(pair => pair.id === covarianceId(source.id, target.id));
+    if (exists) return allowRemoval ? null : 'These factors already have a covariance.';
+    if (hasIncomingPath(source) || hasIncomingPath(target)) return endogenousMessage;
+    return null;
+  }
+
+  function toggleCovariance(source, target, allowRemoval = false) {
+    const error = covarianceError(source, target, allowRemoval);
+    if (error) {
+      window.dispatchEvent(new CustomEvent('toast', { detail: { message: error } }));
+      return;
+    }
+    const [from, to] = [source.id, target.id].sort();
+    const id = covarianceId(from, to);
+    const existing = cbsemCovariances.findIndex(pair => pair.id === id);
+    if (existing < 0) cbsemCovariances.push({ id, from, to });
+    else cbsemCovariances.splice(existing, 1);
+    pushHistory();
+    window.dispatchEvent(new CustomEvent('canvas-changed'));
+  }
+
+  window.addEventListener('mousemove', event => {
+    if (!covarianceGesture || mode !== 'covariance') return;
+    if (Math.hypot(event.clientX - covarianceGesture.x, event.clientY - covarianceGesture.y) <= 6 && !covariancePreview) return;
+    const source = nodes.find(node => node.id === covarianceGesture.source);
+    const transform = zoomLayer.getScreenCTM();
+    if (!source || !transform) return;
+    const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(transform.inverse());
+    const target = covarianceDropTarget(event);
+    const geometryTarget = target && target.id !== source.id ? covarianceNode(target) : { x: point.x, y: point.y };
+    const { x1, y1, x2, y2 } = getEdgeCoordinates(covarianceNode(source), geometryTarget);
+    if (!covariancePreview) {
+      covariancePreview = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      covariancePreview.setAttribute('stroke-width', '2');
+      covariancePreview.setAttribute('pointer-events', 'none');
+      guidesLayer.appendChild(covariancePreview);
+    }
+    const invalid = Boolean(covarianceError(source, target));
+    const stroke = invalid ? '#ef4444' : 'var(--color-accent, #6B4EE6)';
+    const dash = invalid || !target ? '4 4' : '';
+    svg.style.cursor = invalid ? 'not-allowed' : 'crosshair';
+    for (const [name, value] of Object.entries({ x1, y1, x2: target && target.id !== source.id ? x2 : point.x,
+      y2: target && target.id !== source.id ? y2 : point.y, stroke, 'stroke-dasharray': dash })) {
+      covariancePreview.setAttribute(name, value);
+    }
+  }, { signal });
+
+  window.addEventListener('mouseup', event => {
+    if (!covarianceGesture || mode !== 'covariance' || event.button !== 0) return;
+    const start = covarianceGesture;
+    const source = nodes.find(node => node.id === start.source);
+    const didDrag = Math.hypot(event.clientX - start.x, event.clientY - start.y) > 6 || !!covariancePreview;
+    clearCovarianceGesture();
+    if (!source) return;
+    if (didDrag || (covarianceStart && covarianceStart !== source.id)) {
+      const left = didDrag ? source : nodes.find(node => node.id === covarianceStart);
+      const right = didDrag ? covarianceDropTarget(event) : source;
+      covarianceStart = null;
+      selectedIds.clear();
+      if (left && right) toggleCovariance(left, right, !didDrag);
+    } else {
+      covarianceStart = source.id;
+      selectedIds.clear();
+      selectedIds.add(source.id);
+    }
+    render();
+  }, { signal });
+  window.addEventListener('blur', clearCovarianceGesture, { signal });
+
   function handleNodeMouseDown(e, node) {
     const activeRenameInput = document.getElementById('canvas-direct-inline-rename');
     if (activeRenameInput) {
@@ -6434,6 +6467,13 @@ export function initModelCanvas() {
     if (e.button !== 0) return;
 
     e.preventDefault();
+
+    if (cbsem && mode === 'covariance') {
+      if (node.isLatent !== false && !node.isText) {
+        covarianceGesture = { source: node.id, x: e.clientX, y: e.clientY };
+      }
+      return;
+    }
 
     // Double click detection (timestamp based across DOM re-renders)
     const now = Date.now();
@@ -6865,7 +6905,7 @@ export function initModelCanvas() {
           svg.style.cursor = 'crosshair';
         }
       } else if (connectStartNode.isLatent !== false && !connectStartNode.isText) {
-        const modTarget = findModerationTargetUnderPoint(svgPt, connectStartNode.id);
+        const modTarget = cbsem || !allowModeration ? null : findModerationTargetUnderPoint(svgPt, connectStartNode.id);
         if (modTarget) {
           const modId = connectStartNode.id;
           let invalidReason = null;
@@ -7014,7 +7054,7 @@ export function initModelCanvas() {
 
       if (didDrag) {
         const modTarget = (connectStartNode.isLatent !== false && !connectStartNode.isText)
-          ? findModerationTargetUnderPoint(svgPt, connectStartNode.id)
+          && !cbsem && allowModeration ? findModerationTargetUnderPoint(svgPt, connectStartNode.id)
           : null;
 
         // Disambiguation: if cursor was dropped on a moderation arrow or path snap zone,
@@ -7136,70 +7176,28 @@ export function initModelCanvas() {
 
   // --- Geometry Helpers ---
   function getEdgeCoordinates(source, target, edge = null) {
-    let tX = target.x, tY = target.y;
-    let sX = source.x, sY = source.y;
-    
-    if (edge && edge.waypoints && edge.waypoints.length > 0) {
-      tX = edge.waypoints[0].x;
-      tY = edge.waypoints[0].y;
-      sX = edge.waypoints[edge.waypoints.length - 1].x;
-      sY = edge.waypoints[edge.waypoints.length - 1].y;
-    }
-
-    const getIntersectionOffset = (node, ptX, ptY) => {
-      const dx = ptX - node.x;
-      const dy = ptY - node.y;
-      const distance = Math.hypot(dx, dy);
-      if (distance === 0) return { x: 0, y: 0 };
-      
-      const w = node.width || (node.isLatent !== false ? 64 : 64);
-      const h = node.height || (node.isLatent !== false ? 64 : 24);
-      const shape = node.shape || 'circle';
-      
-      if (shape === 'circle') {
-        const rx = w / 2;
-        const ry = h / 2;
-        return { x: (dx / distance) * rx, y: (dy / distance) * ry };
-      } else {
-        const rx = w / 2;
-        const ry = h / 2;
-        if (Math.abs(dx) * ry > Math.abs(dy) * rx) {
-          return { x: Math.sign(dx) * rx, y: dy * (rx / Math.abs(dx)) };
-        } else {
-          return { x: dx * (ry / Math.abs(dy)), y: Math.sign(dy) * ry };
-        }
-      }
-    };
-    
-    const srcOff = getIntersectionOffset(source, tX, tY);
-    const tgtOff = getIntersectionOffset(target, sX, sY);
-    
-    let x1 = source.x + srcOff.x;
-    let y1 = source.y + srcOff.y;
-    let x2 = target.x + tgtOff.x;
-    let y2 = target.y + tgtOff.y;
-
-    if (edge && edge.curved) {
-      // 1st pass: straight line approximation
+    let control;
+    if (edge?.curved) {
       const dx = target.x - source.x;
       const dy = target.y - source.y;
-      const len = Math.sqrt(dx*dx + dy*dy) || 1;
-      const mx = (source.x + target.x) / 2;
-      const my = (source.y + target.y) / 2;
-      const curveVal = typeof edge.curvature === 'number' ? edge.curvature : 40;
-      const cx = mx + (-dy / len) * curveVal;
-      const cy = my + (dx / len) * curveVal;
-
-      // 2nd pass: intersect from control point
-      const newSrcOff = getIntersectionOffset(source, cx, cy);
-      const newTgtOff = getIntersectionOffset(target, cx, cy);
-      x1 = source.x + newSrcOff.x;
-      y1 = source.y + newSrcOff.y;
-      x2 = target.x + newTgtOff.x;
-      y2 = target.y + newTgtOff.y;
+      const length = Math.hypot(dx, dy) || 1;
+      const curvature = typeof edge.curvature === 'number' ? edge.curvature : 40;
+      control = { x: (source.x + target.x) / 2 - dy / length * curvature,
+        y: (source.y + target.y) / 2 + dx / length * curvature };
     }
-
-    return { x1, y1, x2, y2 };
+    const first = control || edge?.waypoints?.[0] || target;
+    const last = control || edge?.waypoints?.at(-1) || source;
+    const boundary = (node, point) => {
+      const latent = node.isLatent !== false;
+      const width = node.width || (latent ? NODE_R * 2 : 64);
+      const height = node.height || (latent ? NODE_R * 2 : 24);
+      const shape = node.shape || (latent && !squareNodes ? 'circle' : 'rect');
+      const inset = node.borderPattern === 'none' ? 0 : Number(node.strokeWidth ?? 1.5) / 2;
+      return nodeBoundaryOffset(point.x - node.x, point.y - node.y, width, height, shape, inset, latent ? 12 : 6);
+    };
+    const from = boundary(source, first);
+    const to = boundary(target, last);
+    return { x1: source.x + from.x, y1: source.y + from.y, x2: target.x + to.x, y2: target.y + to.y, control };
   }
 
   // --- Context Menu ---
@@ -7551,7 +7549,8 @@ export function initModelCanvas() {
 
     const isCopula = gaussianCopulas.some(gc => gc.id === id);
     const isQuadratic = quadraticEffects.some(qe => qe.id === id);
-    const isEdge = edges.some(edge => edge.id === id) || moderatingEffects.some(m => m.id === id);
+    const isCovariance = cbsemCovariances.some(edge => edge.id === id);
+    const isEdge = isCovariance || edges.some(edge => edge.id === id) || moderatingEffects.some(m => m.id === id);
     const isIndEdge = id && String(id).startsWith('edge_ind_');
     const targetNode = nodes.find(n => n.id === id);
     const isLatent = !isEdge && !isIndEdge && !isCopula && !isQuadratic && targetNode && targetNode.isLatent !== false && !targetNode.isText;
@@ -7571,7 +7570,7 @@ export function initModelCanvas() {
         { id: 'ctx-undo', label: 'Undo', icon: 'undo', shortcut: '⌘Z', disabled: !canUndo, action: () => undo() },
         { id: 'ctx-redo', label: 'Redo', icon: 'redo', shortcut: '⌘⇧Z', disabled: !canRedo, action: () => redo() },
         { divider: true },
-        { id: 'ctx-new-latent', label: 'New Latent Variable', icon: 'add_circle', shortcut: 'O', action: () => createAndEditNewLatentNode(contextMenuMousePos?.x, contextMenuMousePos?.y) },
+        { id: 'ctx-new-latent', label: cbsem ? 'New Common Factor' : 'New Latent Variable', icon: 'add_circle', shortcut: 'O', action: () => createAndEditNewLatentNode(contextMenuMousePos?.x, contextMenuMousePos?.y) },
         { id: 'ctx-paste', label: 'Paste', icon: 'content_paste', shortcut: '⌘V', disabled: !hasClipboard, action: () => pasteClipboard() },
         { id: 'ctx-clear-all', label: 'Clear All', icon: 'delete_sweep', danger: true, disabled: !hasCanvasElements, action: () => {
             if (window._customClearCanvasHandler) {
@@ -7579,6 +7578,8 @@ export function initModelCanvas() {
             } else if (confirm('Are you sure you want to clear the entire canvas?')) {
               nodes = [];
               edges = [];
+              cbsemCovariances = [];
+              covarianceStart = null;
               selectedIds.clear();
               if (emptyHint) emptyHint.style.display = 'block';
               render();
@@ -7698,13 +7699,14 @@ export function initModelCanvas() {
           }
         ] : []),
         { divider: true },
-        { id: 'ctx-mode', label: isReflective ? 'Make Formative (Mode B)' : 'Make Reflective (Mode A)', icon: 'swap_horiz', action: () => {
+        ...(pathAnalysis ? [{ id: 'ctx-control-variable', label: targetNode.isControl ? 'Remove control role' : 'Mark as control variable', icon: 'tune', action: () => setControlRole(targetNode) }] : []),
+        ...(!allowMeasurementModes ? [] : [{ id: 'ctx-mode', label: isReflective ? 'Make Formative (Mode B)' : 'Make Reflective (Mode A)', icon: 'swap_horiz', action: () => {
             targetNode.type = isReflective ? 'formative' : 'reflective';
             targetNode.outer_mode = isReflective ? 'B' : 'A';
             render();
             pushHistory();
           }
-        },
+        }]),
         { divider: true },
         { id: 'ctx-hide-ind', label: areIndicatorsHidden ? 'Show Indicators' : 'Hide Indicators', icon: areIndicatorsHidden ? 'visibility' : 'visibility_off', disabled: !hasIndicators, action: () => {
             targetNode.indicatorsHidden = !targetNode.indicatorsHidden;
@@ -7852,7 +7854,7 @@ export function initModelCanvas() {
     } else if (isEdge) {
       // ─── Structural Edge Menu ───
       items = [
-        { id: 'ctx-delete-edge', label: 'Delete Connection', icon: 'delete', danger: true, shortcut: 'Del', action: () => deleteSelected() }
+        { id: 'ctx-delete-edge', label: isCovariance ? 'Delete Covariance' : 'Delete Connection', icon: 'delete', danger: true, shortcut: 'Del', action: () => deleteSelected() }
       ];
     } else {
       // General node fallback (e.g. text notes)
@@ -8111,6 +8113,8 @@ export function initModelCanvas() {
       }
     });
     
+    cbsemCovariances = cbsemCovariances.filter(pair => !selectedIds.has(pair.id) && !nodesToDelete.has(pair.from) && !nodesToDelete.has(pair.to));
+    if (nodesToDelete.has(covarianceStart)) covarianceStart = null;
     nodes = nodes.filter(n => !nodesToDelete.has(n.id));
     edges = edges.filter(e => !selectedIds.has(e.id) && !nodesToDelete.has(e.sourceId) && !nodesToDelete.has(e.targetId));
 
@@ -8239,7 +8243,8 @@ export function initModelCanvas() {
     // Check if target is input/textarea/contentEditable
     const isInput = e.target && (
       e.target.tagName === 'INPUT' || 
-      e.target.tagName === 'TEXTAREA' || 
+      e.target.tagName === 'TEXTAREA' ||
+      e.target.tagName === 'SELECT' ||
       e.target.isContentEditable ||
       e.target.getAttribute('contenteditable') === 'true'
     );
@@ -8270,7 +8275,7 @@ export function initModelCanvas() {
       } else if (e.key.toLowerCase() === 'p') {
         setMode('connect');
         updateToolbarUI(document.getElementById('btn-connect') || document.querySelector('.canvas-toolbar .tb-btn[title*="Connect"], .canvas-toolbar .tb-btn[title*="Path Connector"]'));
-      } else if (e.key.toLowerCase() === 'm') {
+      } else if (allowModeration && !cbsem && e.key.toLowerCase() === 'm') {
         setMode('connect');
         updateToolbarUI(document.getElementById('btn-connect') || document.querySelector('.canvas-toolbar .tb-btn[title*="Connect"], .canvas-toolbar .tb-btn[title*="Path Connector"]'));
         try {
@@ -8381,6 +8386,7 @@ export function initModelCanvas() {
         name: cname || ln.label || ln.id,
         type: ln.type === 'formative' ? 'formative' : 'reflective',
         outer_mode: ln.outer_mode || (ln.type === 'formative' ? 'B' : 'A'),
+        ...(pathAnalysis && ln.isControl ? { is_control: true } : {}),
         indicators
       };
     });
@@ -8425,6 +8431,7 @@ export function initModelCanvas() {
     }));
 
     return {
+      ...(cbsem ? { model_type: "CB-SEM", cbsem_covariances: cbsemCovariances.map(({ from, to }) => ({ from, to })) } : family !== "PLS-SEM" ? { model_type: family, ...(regression ? { regression_intercept: regressionIntercept } : {}) } : {}),
       constructs,
       indicators,
       paths,
@@ -8438,6 +8445,8 @@ export function initModelCanvas() {
     return {
       nodes: JSON.parse(JSON.stringify(nodes)),
       edges: JSON.parse(JSON.stringify(edges)),
+      ...(regression ? { regressionIntercept } : {}),
+      ...(cbsem || cbsemCovariances.length ? { cbsemCovariances: JSON.parse(JSON.stringify(cbsemCovariances)) } : {}),
       moderatingEffects: JSON.parse(JSON.stringify(moderatingEffects)),
       gaussianCopulas: JSON.parse(JSON.stringify(gaussianCopulas)),
       quadraticEffects: JSON.parse(JSON.stringify(quadraticEffects)),
@@ -8476,6 +8485,11 @@ export function initModelCanvas() {
     if (state.edges && Array.isArray(state.edges)) {
       edges = JSON.parse(JSON.stringify(state.edges));
     }
+    regressionIntercept = state.regressionIntercept !== false;
+    cbsemCovariances = Array.isArray(state.cbsemCovariances)
+      ? JSON.parse(JSON.stringify(state.cbsemCovariances)).map(pair => ({ ...pair, id: covarianceId(pair.from, pair.to) }))
+      : [];
+    covarianceStart = null;
     if (state.moderatingEffects && Array.isArray(state.moderatingEffects)) {
       moderatingEffects = JSON.parse(JSON.stringify(state.moderatingEffects));
     } else if (state.moderating_effects && Array.isArray(state.moderating_effects)) {
@@ -8510,6 +8524,7 @@ export function initModelCanvas() {
   }
 
   function toggleMeasurementMode(nodeId) {
+    if (!allowMeasurementModes) return;
     const id = nodeId || Array.from(selectedIds)[0];
     if (!id) return;
     const node = nodes.find(n => n.id === id);
@@ -8614,90 +8629,77 @@ export function initModelCanvas() {
   window.selectCanvasNodesByVarNames = selectCanvasNodesByVarNames;
   window.startInlineNodeRename = startInlineNodeRename;
   window.getSelectedEdgeInfo = function() {
-    if (selectedIds.size !== 1) return null;
-    const selId = Array.from(selectedIds)[0];
-    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-    const defEdgeColor = isDark ? '#ffffff' : '#0f172a';
-
-    const edge = edges.find(e => e.id === selId);
-    if (edge) {
-      const lineStyle = edge.curved ? 'curved' : (edge.strokeDasharray === '8 8' ? 'dashed' : (edge.strokeDasharray === '2 4' ? 'dotted' : 'solid'));
-      const arrowhead = edge.arrowhead || 'solid';
-      const color = edge.color || defEdgeColor;
-      const strokeWidth = edge.strokeWidth !== undefined ? edge.strokeWidth : 2;
-      return { lineStyle, arrowhead, color, strokeWidth };
-    }
-    const mod = moderatingEffects.find(m => m.id === selId);
-    if (mod) {
-      const lineStyle = mod.curved ? 'curved' : (mod.strokeDasharray === '8 8' ? 'dashed' : (mod.strokeDasharray === '2 4' ? 'dotted' : (mod.strokeDasharray === '4 4' ? 'dashed' : (mod.strokeDasharray === undefined ? 'dotted' : 'solid'))));
-      const arrowhead = mod.arrowhead || 'open';
-      const color = mod.color || (isDark ? '#cbd5e1' : 'rgba(107, 78, 230, 0.75)');
-      const strokeWidth = mod.strokeWidth !== undefined ? mod.strokeWidth : 1.5;
-      return { lineStyle, arrowhead, color, strokeWidth };
-    }
-    const gc = gaussianCopulas.find(g => g.id === selId);
-    if (gc) {
-      const lineStyle = gc.curved ? 'curved' : (gc.strokeDasharray === '' ? 'solid' : (gc.strokeDasharray === '2 4' ? 'dotted' : 'dashed'));
-      const arrowhead = gc.arrowhead ?? 'none';
-      const color = gc.color || 'var(--color-accent, #6B4EE6)';
-      const strokeWidth = gc.strokeWidth !== undefined ? gc.strokeWidth : 1.8;
-      return { lineStyle, arrowhead, color, strokeWidth };
-    }
-    const qe = quadraticEffects.find(q => q.id === selId);
-    if (qe) {
-      const lineStyle = qe.curved === true ? 'curved' : (qe.strokeDasharray === '' ? 'solid' : (qe.strokeDasharray === '2 4' ? 'dotted' : 'dashed'));
-      const arrowhead = qe.arrowhead || 'open';
-      const color = qe.color || 'var(--color-accent, #6B4EE6)';
-      const strokeWidth = qe.strokeWidth !== undefined ? qe.strokeWidth : 1.8;
-      return { lineStyle, arrowhead, color, strokeWidth };
-    }
-    if (typeof selId === 'string' && selId.startsWith('edge_ind_')) {
-      const node = nodes.find(n => `edge_ind_${n.id}` === selId);
-      if (node) {
-        const lineStyle = node.edgeCurved ? 'curved' : (node.edgeStrokeDasharray === '8 8' ? 'dashed' : (node.edgeStrokeDasharray === '2 4' ? 'dotted' : 'solid'));
-        const arrowhead = node.edgeArrowhead || 'solid';
-        const color = node.edgeColor || (isDark ? '#cbd5e1' : '#64748b');
-        const strokeWidth = node.edgeStrokeWidth !== undefined ? node.edgeStrokeWidth : 1.5;
-        return { lineStyle, arrowhead, color, strokeWidth };
-      }
-    }
-    return null;
+    if (!selectedIds.size || nodes.some(node => selectedIds.has(node.id))) return null;
+    const entries = selectedConnections();
+    if (!entries.length) return null;
+    const { item, kind } = entries[0];
+    const get = name => item[appearanceKey(kind, name)];
+    const accent = getComputedStyle(svg).getPropertyValue('--color-accent').trim() || '#6b4ee6';
+    const dark = document.documentElement.getAttribute('data-theme') === 'dark';
+    const defaults = {
+      path: ['solid', '', dark ? '#ffffff' : '#0f172a', 2],
+      covariance: ['none', '5 4', accent, 2],
+      moderation: ['open', '2 4', dark ? '#cbd5e1' : accent, 1.5],
+      copula: ['none', '4 4', accent, 1.8],
+      quadratic: ['open', '5 4', accent, 1.8],
+      indicator: [nodes.filter(node => node.parentId === item.parentId).length === 1 ? 'none' : 'solid', '', dark ? '#cbd5e1' : '#64748b', 1.5],
+    }[kind];
+    const dash = get('strokeDasharray') ?? defaults[1];
+    return {
+      id: JSON.stringify(entries.map(entry => entry.id)),
+      startHead: get('startHead') ?? (kind === 'covariance' ? item.arrowhead : null) ?? 'none',
+      endHead: get('arrowhead') ?? defaults[0],
+      opacity: get('opacity') ?? 100, color: get('color') ?? defaults[2],
+      strokeWidth: Number(get('strokeWidth') ?? defaults[3]),
+      shape: get('curved') ? 'curved' : 'straight',
+      linePattern: dash === '' ? 'solid' : isDottedConnection(dash) ? 'dotted' : ['4 3', '4 4'].includes(dash) ? 'short-dash' : 'dashed',
+    };
   };
   window.getSelectedNodeInfo = function() {
-    if (selectedIds.size !== 1) return null;
-    const selId = Array.from(selectedIds)[0];
-    const node = nodes.find(n => n.id === selId);
-    if (node) {
-      const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-      let defFill = node.isText ? 'transparent' : (node.isLatent ? (isDark ? '#ffffff' : '#334155') : (isDark ? '#451a03' : '#fef08a'));
-      let defStroke = node.isText ? 'transparent' : (node.isLatent ? (isDark ? '#ffffff' : '#1e293b') : (isDark ? '#b45309' : '#ca8a04'));
-      let defColor = node.isText ? (isDark ? '#ffffff' : '#0f172a') : (node.isLatent ? (isDark ? '#0f172a' : '#ffffff') : (isDark ? '#fef08a' : '#422006'));
-
-      const fill = node.fill !== undefined ? node.fill : defFill;
-      const stroke = node.stroke !== undefined ? node.stroke : defStroke;
-      const color = node.color !== undefined ? node.color : defColor;
-
-      return {
-        strokeWidth: node.strokeWidth !== undefined ? node.strokeWidth : (node.isText ? 0 : 1.5),
-        textAlign: node.textAlign || 'center',
-        verticalAlign: node.verticalAlign || 'middle',
-        fill: fill,
-        stroke: stroke,
-        color: color,
-        fontSize: node.fontSize || 14,
-        fontFamily: node.fontFamily || 'Inter',
-        bold: !!node.bold,
-        italic: !!node.italic,
-        underline: !!node.underline,
-        textInside: node.isLatent ? !!node.textInside : (node.textInside !== undefined ? node.textInside : true),
-        labelInside: node.isLatent ? !!node.textInside : (node.textInside !== undefined ? node.textInside : true),
-        textPosition: node.textPosition || 'bottom',
-        shape: node.shape || (node.isLatent ? 'circle' : 'rect'),
-        isText: !!node.isText,
-        isLatent: !!node.isLatent
-      };
+    if (!selectedIds.size) return null;
+    const selection = nodes.filter(node => selectedIds.has(node.id));
+    const node = selection[0];
+    if (!node || selection.length !== selectedIds.size) return null;
+    const parent = node.isLatent ? node : nodes.find(candidate => candidate.id === node.parentId && candidate.isLatent);
+    const indicators = selection.length === 1 && parent && !parent.indicatorsHidden
+      ? nodes.filter(candidate => candidate.parentId === parent.id && !candidate.isLatent) : [];
+    let indicatorAlignment = null;
+    if (indicators.length) {
+      const dx = indicators.reduce((sum, indicator) => sum + indicator.x - parent.x, 0);
+      const dy = indicators.reduce((sum, indicator) => sum + indicator.y - parent.y, 0);
+      if (dx || dy) {
+        indicatorAlignment = Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : (dy < 0 ? 'top' : 'bottom');
+      }
     }
-    return null;
+    const textInside = node.textInside ?? (!node.isLatent && !node.isText);
+    const styles = getComputedStyle(svg);
+    const css = (variable, fallback) => styles.getPropertyValue(variable).trim() || fallback;
+    const role = node.isLatent ? 'latent' : 'manifest';
+    const fill = nodePaint(node, 'fill', node.isText ? 'transparent' : css(`--canvas-${role}-fill`, '#334155'));
+    const stroke = nodePaint(node, 'stroke', node.isText ? 'transparent' : css(`--canvas-${role}-stroke`, '#64748b'));
+    const visibleBorder = hasNodeBorder(node, stroke);
+    const textColor = node.color || (textInside ? css(`--canvas-${role}-text`, '#0f172a') : css('--color-text-primary', '#0f172a'));
+
+    return {
+      id: JSON.stringify(selection.map(item => item.id)),
+      single: selection.length === 1,
+      isText: selection.every(item => item.isText),
+      fill, stroke,
+      color: textColor === 'var(--color-text-primary)' ? css('--color-text-primary', '#0f172a') : textColor,
+      opacity: node.opacity ?? 100,
+      strokeWidth: Number(node.strokeWidth ?? (node.isText && !visibleBorder ? 0 : 1.5)),
+      borderPattern: visibleBorder ? node.borderPattern || 'solid' : 'none',
+      shape: node.shape || (node.isLatent && !squareNodes ? 'circle' : 'rect'),
+      fontSize: Number(node.fontSize || (node.isLatent || node.isText ? 14 : 10)),
+      fontFamily: node.fontFamily || (node.isLatent || node.isText ? 'Inter' : 'JetBrains Mono'),
+      bold: !!node.bold, italic: !!node.italic, underline: !!node.underline, strike: !!node.strike,
+      textCase: node.textCase || 'original', listStyle: node.listStyle || 'none',
+      letterSpacing: node.letterSpacing ?? 0, lineSpacing: node.lineSpacing ?? 1.25,
+      indicatorAlignment, canAlignIndicators: selection.length > 1 || indicators.length > 0,
+      textAlign: node.textAlign || 'center', verticalAlign: node.verticalAlign || 'middle',
+      textInside, canMoveInside: selection.every(canMoveLabelInside), textPosition: node.textPosition || 'bottom',
+      x: node.x, y: node.y,
+    };
   };
 
   try {

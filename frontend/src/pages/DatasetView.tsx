@@ -1,3 +1,4 @@
+import { SearchAction } from '../components/SearchAction';
 import React, { useState, useRef, useMemo, useEffect } from 'react';
 import { useStore, getStudyDatasets } from '../store';
 import { formatNumber, normalizeDecimalDigits } from '../utils/number-format';
@@ -311,8 +312,37 @@ export const DatasetView: React.FC = () => {
                     </th>
                     <th style={{ ...th, width: '220px' }}>
                       <div className="dataset-variable-heading">
-                        {isVariableSearchOpen ? <div className="inline-search-wrap"><input autoFocus className="studies-inline-search" value={searchFilter} onChange={e => setSearchFilter(e.target.value)} onBlur={() => { if (!searchFilter) setIsVariableSearchOpen(false); }} placeholder="Filter…" aria-label="Filter variables" />{searchFilter && <button className="inline-search-clear" type="button" onMouseDown={e => e.preventDefault()} onClick={() => setSearchFilter('')} aria-label="Clear filter">×</button>}</div> : <span>Variable</span>}
-                        <button type="button" className={`dataset-filter-button ${isVariableSearchOpen ? 'active' : ''}`} title="Filter variables" aria-label="Filter variables" onClick={() => { setIsVariableSearchOpen(open => !open); if (isVariableSearchOpen) setSearchFilter(''); }}><span className="material-symbols-outlined" aria-hidden="true">search</span></button>
+                        {isVariableSearchOpen ? (
+                          <div className="inline-search-wrap">
+                            <input
+                              autoFocus
+                              role="searchbox"
+                              className="studies-inline-search"
+                              value={searchFilter}
+                              onChange={event => setSearchFilter(event.target.value)}
+                              onKeyDown={event => {
+                                if (event.key === 'Escape') {
+                                  setSearchFilter('');
+                                  setIsVariableSearchOpen(false);
+                                }
+                              }}
+                              onBlur={event => {
+                                if (!searchFilter && !event.relatedTarget?.matches('[data-search-action]')) setIsVariableSearchOpen(false);
+                              }}
+                              placeholder="Filter…"
+                              aria-label="Filter variables"
+                            />
+                          </div>
+                        ) : <span>Variable</span>}
+                        <SearchAction
+                          className={`dataset-filter-button ${isVariableSearchOpen ? 'active' : ''}`}
+                          active={isVariableSearchOpen}
+                          label="Filter variables"
+                          onClick={() => {
+                            setIsVariableSearchOpen(open => !open);
+                            if (isVariableSearchOpen) setSearchFilter('');
+                          }}
+                        />
                       </div>
                     </th>
                     <th style={{ ...th, width: '160px' }}>Scale</th>
@@ -436,7 +466,7 @@ export const DatasetView: React.FC = () => {
               }}
             />
           ) : null}
-          <div hidden={currentView !== 'statistics'} className="dataset-statistics-container"><DatasetStatistics key={dataset.id || dataset.filename} dataset={dataset} projectPath={activeStudy?.path} /></div>
+          <div hidden={currentView !== 'statistics'} className="dataset-statistics-container"><DatasetStatistics key={dataset.id || dataset.filename} dataset={dataset} projectPath={activeStudy?.path} studyName={activeStudy?.name} /></div>
         </div>
 
             <div className="dataset-status">

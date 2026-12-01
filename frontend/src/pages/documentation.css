@@ -1,6 +1,7 @@
 .documentation { width: 100%; max-width: 900px; padding-top: 24px; }
-.documentation__sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
-.documentation__search input { box-sizing: border-box; width: 100%; height: 38px; padding: 0 12px; font: inherit; font-size: 13px; color: var(--color-text-primary); background: var(--color-bg-surface); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-md); }
+.documentation__search { position: relative; }
+.documentation__search-action { position: absolute; inset-block-start: 7px; inset-inline-start: 7px; }
+.documentation__search input { box-sizing: border-box; width: 100%; height: 38px; padding: 0 12px 0 36px; font: inherit; font-size: 13px; color: var(--color-text-primary); background: var(--color-bg-surface); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-md); }
 .documentation__search input:focus-visible, .documentation button:focus-visible, .documentation a:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 .documentation__list { display: flex; flex-direction: column; gap: 10px; margin-top: 20px; }
 .documentation__list button { display: flex; flex-direction: column; gap: 6px; width: 100%; padding: 20px 22px; text-align: left; font: inherit; color: var(--color-text-primary); background: var(--color-bg-surface); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-md); cursor: pointer; transition: border-color 150ms, background-color 150ms; }

@@ -40,11 +40,13 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
     formatPValue(val, decimals, decimalSystem);
 
   const formatPEq = (val: any): string => {
+    if (typeof val !== 'number' || !Number.isFinite(val)) return 'p unavailable';
     const s = fmtP(val);
     return s.startsWith('<') ? `p ${s}` : `p = ${s}`;
   };
 
-  const getSigBadge = (p: number) => {
+  const getSigBadge = (p: number | null | undefined) => {
+    if (typeof p !== 'number' || !Number.isFinite(p)) return <span style={{ color: '#94a3b8' }}>Not available</span>;
     const label = formatPEq(p);
     if (p < 0.001) return <span style={{ color: '#16a34a', fontWeight: 600 }}>*** ({label})</span>;
     if (p < 0.01) return <span style={{ color: '#16a34a', fontWeight: 600 }}>** ({label})</span>;
@@ -55,12 +57,13 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
   // 1. MODEL FIT (SRMR, d_ULS, d_G, RMS_theta, GoF)
   if (activeTab === 'model_fit') {
     const fit = results?.fit || analysisData || {};
-    const srmrSat = fit.srmr_saturated ?? fit.srmr;
-    const srmrEst = fit.srmr_estimated ?? fit.srmr;
+    const srmrSat = fit.saturated_model?.srmr ?? fit.srmr_saturated ?? fit.srmr;
+    const srmrEst = fit.estimated_model?.srmr ?? fit.srmr_estimated ?? fit.srmr;
     const rmsTheta = fit.rms_theta;
-    const dUls = fit.d_uls;
-    const dG = fit.d_g;
-    const gof = fit.gof;
+    const dUls = fit.estimated_model?.d_uls ?? fit.d_uls;
+    const dG = fit.estimated_model?.d_g ?? fit.d_g;
+    const gof = typeof fit.gof === 'object' ? fit.gof?.gof : fit.gof;
+    const available = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
 
     return (
       <div className="results-content-pane">
@@ -79,31 +82,31 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 14, marginBottom: 24 }}>
           <div style={{ padding: 16, borderRadius: 10, backgroundColor: 'var(--color-bg-surface, #f8fafc)', border: '1px solid var(--color-border-subtle, #e2e8f0)' }}>
             <span style={{ fontSize: 12, color: 'var(--color-text-muted)', fontWeight: 600 }}>SRMR (Saturated Model)</span>
-            <div style={{ fontSize: 24, fontWeight: 700, margin: '6px 0', color: srmrSat <= 0.08 ? '#16a34a' : '#d97706' }}>
+            <div style={{ fontSize: 24, fontWeight: 700, margin: '6px 0', color: !available(srmrSat) ? 'var(--color-text-muted)' : srmrSat <= 0.08 ? '#16a34a' : '#d97706' }}>
               {fmt(srmrSat)}
             </div>
-            <span style={{ fontSize: 11, color: srmrSat <= 0.08 ? '#16a34a' : '#d97706' }}>
-              {srmrSat <= 0.08 ? '✓ Good Fit (≤ 0.08)' : 'Marginal Fit (> 0.08)'}
+            <span style={{ fontSize: 11, color: !available(srmrSat) ? 'var(--color-text-muted)' : srmrSat <= 0.08 ? '#16a34a' : '#d97706' }}>
+              {!available(srmrSat) ? 'Not available' : srmrSat <= 0.08 ? 'Below reference (≤ 0.08)' : 'Above reference (> 0.08)'}
             </span>
           </div>
 
           <div style={{ padding: 16, borderRadius: 10, backgroundColor: 'var(--color-bg-surface, #f8fafc)', border: '1px solid var(--color-border-subtle, #e2e8f0)' }}>
             <span style={{ fontSize: 12, color: 'var(--color-text-muted)', fontWeight: 600 }}>SRMR (Estimated Model)</span>
-            <div style={{ fontSize: 24, fontWeight: 700, margin: '6px 0', color: srmrEst <= 0.08 ? '#16a34a' : '#d97706' }}>
+            <div style={{ fontSize: 24, fontWeight: 700, margin: '6px 0', color: !available(srmrEst) ? 'var(--color-text-muted)' : srmrEst <= 0.08 ? '#16a34a' : '#d97706' }}>
               {fmt(srmrEst)}
             </div>
-            <span style={{ fontSize: 11, color: srmrEst <= 0.08 ? '#16a34a' : '#d97706' }}>
-              {srmrEst <= 0.08 ? '✓ Good Fit (≤ 0.08)' : 'Marginal Fit (> 0.08)'}
+            <span style={{ fontSize: 11, color: !available(srmrEst) ? 'var(--color-text-muted)' : srmrEst <= 0.08 ? '#16a34a' : '#d97706' }}>
+              {!available(srmrEst) ? 'Not available' : srmrEst <= 0.08 ? 'Below reference (≤ 0.08)' : 'Above reference (> 0.08)'}
             </span>
           </div>
 
           <div style={{ padding: 16, borderRadius: 10, backgroundColor: 'var(--color-bg-surface, #f8fafc)', border: '1px solid var(--color-border-subtle, #e2e8f0)' }}>
             <span style={{ fontSize: 12, color: 'var(--color-text-muted)', fontWeight: 600 }}>RMS theta</span>
-            <div style={{ fontSize: 24, fontWeight: 700, margin: '6px 0', color: rmsTheta <= 0.12 ? '#16a34a' : '#d97706' }}>
+            <div style={{ fontSize: 24, fontWeight: 700, margin: '6px 0', color: !available(rmsTheta) ? 'var(--color-text-muted)' : rmsTheta <= 0.12 ? '#16a34a' : '#d97706' }}>
               {fmt(rmsTheta)}
             </div>
-            <span style={{ fontSize: 11, color: rmsTheta <= 0.12 ? '#16a34a' : '#d97706' }}>
-              {rmsTheta <= 0.12 ? '✓ Acceptable (≤ 0.12)' : 'Check outer model'}
+            <span style={{ fontSize: 11, color: !available(rmsTheta) ? 'var(--color-text-muted)' : rmsTheta <= 0.12 ? '#16a34a' : '#d97706' }}>
+              {!available(rmsTheta) ? 'Not available' : rmsTheta <= 0.12 ? 'Below reference (≤ 0.12)' : 'Above reference (> 0.12)'}
             </span>
           </div>
 
@@ -139,7 +142,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
               {dUls !== undefined && (
                 <tr>
                   <td style={{ padding: '10px 14px', fontWeight: 600 }}>d_ULS (Squared Euclidean Distance)</td>
-                  <td style={{ padding: '10px 14px' }}>{fmt(fit.d_uls_saturated || dUls)}</td>
+                  <td style={{ padding: '10px 14px' }}>{fmt(fit.saturated_model?.d_uls ?? fit.d_uls_saturated)}</td>
                   <td style={{ padding: '10px 14px' }}>{fmt(dUls)}</td>
                   <td style={{ padding: '10px 14px', color: '#64748b' }}>Below 95% bootstrap quantile</td>
                 </tr>
@@ -147,7 +150,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
               {dG !== undefined && (
                 <tr>
                   <td style={{ padding: '10px 14px', fontWeight: 600 }}>d_G (Geodesic Distance)</td>
-                  <td style={{ padding: '10px 14px' }}>{fmt(fit.d_g_saturated || dG)}</td>
+                  <td style={{ padding: '10px 14px' }}>{fmt(fit.saturated_model?.d_g ?? fit.d_g_saturated)}</td>
                   <td style={{ padding: '10px 14px' }}>{fmt(dG)}</td>
                   <td style={{ padding: '10px 14px', color: '#64748b' }}>Below 95% bootstrap quantile</td>
                 </tr>
@@ -346,10 +349,10 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
               Mediation Type
             </span>
             <div style={{ fontSize: 22, fontWeight: 700, color: '#15803d', marginTop: 2 }}>
-              {typology || 'Complementary Mediation'}
+              {typology || 'Not available'}
             </div>
             <p style={{ margin: '4px 0 0', fontSize: 12, color: '#166534' }}>
-              VAF (Variance Accounted For): <strong>{fmt((vaf || 0) * 100)}%</strong>
+              VAF (Variance Accounted For): <strong>{typeof vaf === 'number' && Number.isFinite(vaf) ? `${fmt(vaf * 100)}%` : '—'}</strong>
             </p>
           </div>
           <div style={{ textAlign: 'right' }}>
@@ -380,7 +383,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
                 <td style={{ padding: '10px 14px', fontWeight: 600, color: 'var(--color-accent)' }}>{fmt(indirect_effect?.original || indirect_effect)}</td>
                 <td style={{ padding: '10px 14px' }}>{fmt(indirect_effect?.se)}</td>
                 <td style={{ padding: '10px 14px' }}>{fmt(indirect_effect?.t_stat)}</td>
-                <td style={{ padding: '10px 14px' }}>{getSigBadge(indirect_effect?.p_value ?? 0)}</td>
+                <td style={{ padding: '10px 14px' }}>{getSigBadge(indirect_effect?.p_value)}</td>
                 <td style={{ padding: '10px 14px' }}>[{fmt(indirect_effect?.ci_low)}, {fmt(indirect_effect?.ci_high)}]</td>
               </tr>
               <tr>
@@ -388,7 +391,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
                 <td style={{ padding: '10px 14px' }}>{fmt(direct_effect?.original || direct_effect)}</td>
                 <td style={{ padding: '10px 14px' }}>{fmt(direct_effect?.se)}</td>
                 <td style={{ padding: '10px 14px' }}>{fmt(direct_effect?.t_stat)}</td>
-                <td style={{ padding: '10px 14px' }}>{getSigBadge(direct_effect?.p_value ?? 0)}</td>
+                <td style={{ padding: '10px 14px' }}>{getSigBadge(direct_effect?.p_value)}</td>
                 <td style={{ padding: '10px 14px' }}>[{fmt(direct_effect?.ci_low)}, {fmt(direct_effect?.ci_high)}]</td>
               </tr>
               <tr style={{ backgroundColor: 'var(--color-bg-surface)' }}>
@@ -396,7 +399,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
                 <td style={{ padding: '10px 14px', fontWeight: 700 }}>{fmt(total_effect?.original || total_effect)}</td>
                 <td style={{ padding: '10px 14px' }}>{fmt(total_effect?.se)}</td>
                 <td style={{ padding: '10px 14px' }}>{fmt(total_effect?.t_stat)}</td>
-                <td style={{ padding: '10px 14px' }}>{getSigBadge(total_effect?.p_value ?? 0)}</td>
+                <td style={{ padding: '10px 14px' }}>{getSigBadge(total_effect?.p_value)}</td>
                 <td style={{ padding: '10px 14px' }}>[{fmt(total_effect?.ci_low)}, {fmt(total_effect?.ci_high)}]</td>
               </tr>
             </tbody>
@@ -426,17 +429,17 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
       method: modData.method || 'two_stage',
       beta_source: modData.direct_effect_source ?? modData.beta_source,
       beta_moderator: modData.direct_effect_moderator ?? modData.beta_moderator,
-      beta_interaction: modData.interaction_effect?.original ?? modData.interaction_effect?.beta ?? 0,
+      beta_interaction: modData.interaction_effect?.original ?? modData.interaction_effect?.beta ?? null,
       interaction_se: modData.interaction_effect?.se ?? null,
       interaction_t: modData.interaction_effect?.t_stat ?? null,
       interaction_p_value: modData.interaction_effect?.p_value ?? null,
       interaction_ci_lower: modData.interaction_effect?.ci_lower ?? null,
       interaction_ci_upper: modData.interaction_effect?.ci_upper ?? null,
       f2: {
-        f_squared: modData.f2_effect ?? 0,
-        effect_size_rating: (modData.f2_effect ?? 0) >= 0.025 ? 'Large' : ((modData.f2_effect ?? 0) >= 0.010 ? 'Medium' : ((modData.f2_effect ?? 0) >= 0.005 ? 'Small' : 'None')),
-        r_squared_included: modData.r2_included ?? 0,
-        r_squared_excluded: modData.r2_excluded ?? 0,
+        f_squared: modData.f2_effect ?? null,
+        effect_size_rating: modData.f2_effect == null ? 'Not available' : modData.f2_effect >= 0.025 ? 'Large' : (modData.f2_effect >= 0.010 ? 'Medium' : (modData.f2_effect >= 0.005 ? 'Small' : 'None')),
+        r_squared_included: modData.r2_included ?? null,
+        r_squared_excluded: modData.r2_excluded ?? null,
       },
       simple_slopes: modData.simple_slopes,
     }] : []);
@@ -599,9 +602,10 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
                 </thead>
                 <tbody>
                   {effectsList.map((eff, i) => {
-                    const f2Val = eff.f2?.f_squared ?? 0;
-                    const rating = eff.f2?.effect_size_rating || (f2Val >= 0.025 ? 'Large' : (f2Val >= 0.010 ? 'Medium' : (f2Val >= 0.005 ? 'Small' : 'None')));
-                    const ratingColor = f2Val >= 0.025 ? '#16a34a' : (f2Val >= 0.010 ? '#2563eb' : (f2Val >= 0.005 ? '#d97706' : '#94a3b8'));
+                    const f2Val = eff.f2?.f_squared;
+                    const hasF2 = typeof f2Val === 'number' && Number.isFinite(f2Val);
+                    const rating = eff.f2?.effect_size_rating || (!hasF2 ? 'Not available' : f2Val >= 0.025 ? 'Large' : (f2Val >= 0.010 ? 'Medium' : (f2Val >= 0.005 ? 'Small' : 'None')));
+                    const ratingColor = !hasF2 ? '#94a3b8' : f2Val >= 0.025 ? '#16a34a' : (f2Val >= 0.010 ? '#2563eb' : (f2Val >= 0.005 ? '#d97706' : '#94a3b8'));
                     const isSig = eff.interaction_p_value !== null ? eff.interaction_p_value < 0.05 : false;
 
                     return (
@@ -661,28 +665,28 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
               <div style={{ padding: 14, borderRadius: 8, backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)' }}>
                 <span style={{ fontSize: 11, color: '#dc2626', fontWeight: 600, textTransform: 'uppercase' }}>Low Moderator (-1 SD)</span>
                 <div style={{ fontSize: 22, fontWeight: 700, margin: '4px 0', color: '#dc2626' }}>
-                  {fmt(sl.low?.slope ?? (typeof sl.low === 'number' ? sl.low : 0))}
+                  {fmt(sl.low?.slope ?? (typeof sl.low === 'number' ? sl.low : null))}
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>
-                  {formatPEq(sl.low?.p_value ?? 0)} · CI: [{fmt(sl.low?.ci_lower)}, {fmt(sl.low?.ci_upper)}]
+                  {formatPEq(sl.low?.p_value)} · CI: [{fmt(sl.low?.ci_lower)}, {fmt(sl.low?.ci_upper)}]
                 </div>
               </div>
               <div style={{ padding: 14, borderRadius: 8, backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)' }}>
                 <span style={{ fontSize: 11, color: '#2563eb', fontWeight: 600, textTransform: 'uppercase' }}>Average Moderator (Mean)</span>
                 <div style={{ fontSize: 22, fontWeight: 700, margin: '4px 0', color: '#2563eb' }}>
-                  {fmt(sl.mean?.slope ?? (typeof sl.mean === 'number' ? sl.mean : activeMod.beta_source ?? 0))}
+                  {fmt(sl.mean?.slope ?? (typeof sl.mean === 'number' ? sl.mean : activeMod.beta_source ?? null))}
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>
-                  {formatPEq(sl.mean?.p_value ?? 0)} · CI: [{fmt(sl.mean?.ci_lower)}, {fmt(sl.mean?.ci_upper)}]
+                  {formatPEq(sl.mean?.p_value)} · CI: [{fmt(sl.mean?.ci_lower)}, {fmt(sl.mean?.ci_upper)}]
                 </div>
               </div>
               <div style={{ padding: 14, borderRadius: 8, backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)' }}>
                 <span style={{ fontSize: 11, color: '#16a34a', fontWeight: 600, textTransform: 'uppercase' }}>High Moderator (+1 SD)</span>
                 <div style={{ fontSize: 22, fontWeight: 700, margin: '4px 0', color: '#16a34a' }}>
-                  {fmt(sl.high?.slope ?? (typeof sl.high === 'number' ? sl.high : 0))}
+                  {fmt(sl.high?.slope ?? (typeof sl.high === 'number' ? sl.high : null))}
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>
-                  {formatPEq(sl.high?.p_value ?? 0)} · CI: [{fmt(sl.high?.ci_lower)}, {fmt(sl.high?.ci_upper)}]
+                  {formatPEq(sl.high?.p_value)} · CI: [{fmt(sl.high?.ci_lower)}, {fmt(sl.high?.ci_upper)}]
                 </div>
               </div>
               <div style={{ padding: 14, borderRadius: 8, backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)' }}>
@@ -918,7 +922,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
       return (
         <div style={{ textAlign: 'center', padding: '60px 20px', color: 'var(--color-text-muted)' }}>
           <h4 style={{ margin: '0 0 8px', fontSize: 16, fontWeight: 600, color: 'var(--color-text-primary)' }}>No IPMA Results Available</h4>
-          <p style={{ margin: 0, fontSize: 13 }}>Click <strong>Calculate → Importance-Performance Map (IPMA)...</strong> to run priority matrix.</p>
+          <p style={{ margin: 0, fontSize: 13 }}>In Calculate, select <strong>Run importance-performance map analysis (IPMA)</strong> under Prioritize drivers.</p>
         </div>
       );
     }
@@ -930,7 +934,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
       <div className="results-content-pane">
         <div style={{ marginBottom: 20 }}>
           <h3 style={{ margin: '0 0 4px', fontSize: 18, fontWeight: 600, color: 'var(--color-text-primary)' }}>
-            Importance-Performance Map Analysis (IPMA)
+            Importance-performance map analysis (IPMA)
           </h3>
           <p style={{ margin: 0, fontSize: 13, color: 'var(--color-text-muted)' }}>
             Target: <strong>{targetConstruct}</strong>. Unstandardized total effects (Importance) plotted against rescaled scores 0–100 (Performance).
@@ -1092,7 +1096,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
       return (
         <div style={{ textAlign: 'center', padding: '60px 20px', color: 'var(--color-text-muted)' }}>
           <h4 style={{ margin: '0 0 8px', fontSize: 16, fontWeight: 600, color: 'var(--color-text-primary)' }}>No CTA-PLS Results Available</h4>
-          <p style={{ margin: 0, fontSize: 13 }}>Click <strong>Calculate → Confirmatory Tetrad Analysis (CTA-PLS)...</strong> to statistically test reflective vs formative measurement models.</p>
+          <p style={{ margin: 0, fontSize: 13 }}>In Calculate, select <strong>Run confirmatory tetrad analysis (CTA)</strong> under Check measurement to test model-implied tetrad constraints.</p>
         </div>
       );
     }
@@ -1113,7 +1117,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
       <div className="results-content-pane">
         <div style={{ marginBottom: 20 }}>
           <h3 style={{ margin: '0 0 4px', fontSize: 18, fontWeight: 600, color: 'var(--color-text-primary)' }}>
-            Confirmatory Tetrad Analysis (CTA-PLS) {construct_id ? `— ${construct_id}` : ''}
+            Confirmatory tetrad analysis (CTA-PLS) {construct_id ? `— ${construct_id}` : ''}
           </h3>
           <p style={{ margin: 0, fontSize: 13, color: 'var(--color-text-muted)' }}>
             Statistical evaluation of reflective vs. formative/causal measurement models using model-implied tetrads (Hair et al., 2018 Ch. 2; Gudergan et al., 2008).
@@ -1741,24 +1745,24 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 14, marginBottom: 24 }}>
           <div style={{ padding: 16, borderRadius: 10, backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)' }}>
             <span style={{ fontSize: 12, color: 'var(--color-text-muted)', fontWeight: 600 }}>Average Variance Extracted (AVE)</span>
-            <div style={{ fontSize: 24, fontWeight: 700, margin: '6px 0', color: (evaluation.ave ?? 0.815) >= 0.50 ? '#16a34a' : '#d97706' }}>
-              {fmt(evaluation.ave ?? 0.815)}
+            <div style={{ fontSize: 24, fontWeight: 700, margin: '6px 0', color: evaluation.ave == null ? 'var(--color-text-muted)' : evaluation.ave >= 0.50 ? '#16a34a' : '#d97706' }}>
+              {fmt(evaluation.ave)}
             </div>
             <span style={{ fontSize: 11, color: '#16a34a' }}>Target ≥ 0.500 (Hair et al. 2018)</span>
           </div>
 
           <div style={{ padding: 16, borderRadius: 10, backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)' }}>
             <span style={{ fontSize: 12, color: 'var(--color-text-muted)', fontWeight: 600 }}>Composite Reliability (ρ_c)</span>
-            <div style={{ fontSize: 24, fontWeight: 700, margin: '6px 0', color: (evaluation.composite_reliability ?? 0.898) >= 0.70 ? '#16a34a' : '#d97706' }}>
-              {fmt(evaluation.composite_reliability ?? 0.898)}
+            <div style={{ fontSize: 24, fontWeight: 700, margin: '6px 0', color: evaluation.composite_reliability == null ? 'var(--color-text-muted)' : evaluation.composite_reliability >= 0.70 ? '#16a34a' : '#d97706' }}>
+              {fmt(evaluation.composite_reliability)}
             </div>
             <span style={{ fontSize: 11, color: '#16a34a' }}>Target ≥ 0.700</span>
           </div>
 
           <div style={{ padding: 16, borderRadius: 10, backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)' }}>
             <span style={{ fontSize: 12, color: 'var(--color-text-muted)', fontWeight: 600 }}>Cronbach's Alpha (α)</span>
-            <div style={{ fontSize: 24, fontWeight: 700, margin: '6px 0', color: (evaluation.cronbach_alpha ?? 0.774) >= 0.70 ? '#16a34a' : '#d97706' }}>
-              {fmt(evaluation.cronbach_alpha ?? 0.774)}
+            <div style={{ fontSize: 24, fontWeight: 700, margin: '6px 0', color: evaluation.cronbach_alpha == null ? 'var(--color-text-muted)' : evaluation.cronbach_alpha >= 0.70 ? '#16a34a' : '#d97706' }}>
+              {fmt(evaluation.cronbach_alpha)}
             </div>
             <span style={{ fontSize: 11, color: '#16a34a' }}>Target ≥ 0.700</span>
           </div>
@@ -1835,9 +1839,9 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
                   return (
                     <tr key={idx}>
                       <td style={{ padding: '10px 14px', fontWeight: 600 }}>{tgt}</td>
-                      <td style={{ padding: '10px 14px' }}>{fmt(te?.direct ?? 0)}</td>
-                      <td style={{ padding: '10px 14px' }}>{fmt(te?.indirect ?? 0)}</td>
-                      <td style={{ padding: '10px 14px', fontWeight: 700 }}>{fmt(te?.total ?? 0)}</td>
+                      <td style={{ padding: '10px 14px' }}>{fmt(te?.direct)}</td>
+                      <td style={{ padding: '10px 14px' }}>{fmt(te?.indirect)}</td>
+                      <td style={{ padding: '10px 14px', fontWeight: 700 }}>{fmt(te?.total)}</td>
                     </tr>
                   );
                 })}
@@ -1855,7 +1859,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
       return (
         <div style={{ textAlign: 'center', padding: '60px 20px', color: 'var(--color-text-muted)' }}>
           <h4 style={{ margin: '0 0 8px', fontSize: 16, fontWeight: 600, color: 'var(--color-text-primary)' }}>No MICOM Results Available</h4>
-          <p style={{ margin: 0, fontSize: 13 }}>Click <strong>Calculate → Measurement Invariance (MICOM)...</strong> to verify invariance before running multigroup tests.</p>
+          <p style={{ margin: 0, fontSize: 13 }}>In Calculate, select <strong>Run permutation MGA</strong> under Compare groups to assess measurement invariance (MICOM).</p>
         </div>
       );
     }
@@ -1863,17 +1867,16 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
     const {
       group_col = 'Group',
       groups = ['Group 1', 'Group 2'],
-      step1_configural = { status: 'Established' },
       step2_compositional = [],
       step3_equality = [],
-      invariance_classification = 'Partial Measurement Invariance',
+      invariance_classification = null,
     } = analysisData;
 
     return (
       <div className="results-content-pane">
         <div style={{ marginBottom: 20 }}>
           <h3 style={{ margin: '0 0 4px', fontSize: 18, fontWeight: 600, color: 'var(--color-text-primary)' }}>
-            Measurement Invariance of Composite Models (MICOM)
+            Measurement invariance of composite models (MICOM)
           </h3>
           <p style={{ margin: 0, fontSize: 13, color: 'var(--color-text-muted)' }}>
             Sequential 3-step testing for multigroup comparability ({groups[0]} vs {groups[1]}) (Henseler et al., 2016; Hair et al., 2018 Ch. 4).
@@ -1884,19 +1887,14 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
         <div style={{
           padding: 16,
           borderRadius: 10,
-          backgroundColor: 'rgba(22, 163, 74, 0.08)',
-          border: '1px solid rgba(22, 163, 74, 0.25)',
+          backgroundColor: 'var(--color-bg-surface)',
+          border: '1px solid var(--color-border-subtle)',
           marginBottom: 24,
         }}>
-          <span style={{ fontSize: 12, color: '#15803d', fontWeight: 600 }}>MICOM Sequential Conclusion:</span>
-          <div style={{ fontSize: 18, fontWeight: 700, margin: '4px 0', color: '#16a34a' }}>
-            ✓ {invariance_classification} Established
+          <span style={{ fontSize: 12, fontWeight: 600 }}>MICOM Sequential Conclusion:</span>
+          <div style={{ fontSize: 18, fontWeight: 700, margin: '4px 0' }}>
+            {invariance_classification ?? 'Not available'}
           </div>
-          <p style={{ margin: 0, fontSize: 12, color: 'var(--color-text-primary)' }}>
-            {invariance_classification.includes('Full')
-              ? 'Full measurement invariance confirmed. Pooled data analysis and multigroup standardized path comparisons are statistically valid.'
-              : 'Partial measurement invariance confirmed. Comparing standardized path coefficients across groups in MGA is fully supported.'}
-          </p>
         </div>
 
         {/* Step 1 & 2 Table */}
@@ -1916,7 +1914,7 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
             </thead>
             <tbody>
               {step2_compositional.map((row: any, idx: number) => {
-                const isInv = row.invariant ?? (row.original_correlation >= (row.quantile_5pct ?? 0.999));
+                const isInv = row.invariant ?? (typeof row.original_correlation === 'number' && typeof row.quantile_5pct === 'number' ? row.original_correlation >= row.quantile_5pct : null);
                 return (
                   <tr key={idx}>
                     <td style={{ padding: '10px 14px', fontWeight: 600 }}>{row.construct}</td>
@@ -1929,10 +1927,10 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
                         borderRadius: 4,
                         fontSize: 11,
                         fontWeight: 600,
-                        backgroundColor: isInv ? 'rgba(22, 163, 74, 0.12)' : 'rgba(239, 68, 68, 0.12)',
-                        color: isInv ? '#16a34a' : '#dc2626',
+                        backgroundColor: isInv == null ? 'transparent' : isInv ? 'rgba(22, 163, 74, 0.12)' : 'rgba(239, 68, 68, 0.12)',
+                        color: isInv == null ? 'var(--color-text-muted)' : isInv ? '#16a34a' : '#dc2626',
                       }}>
-                        {isInv ? '✓ Established (p ≥ .05)' : 'Violated'}
+                        {isInv == null ? 'Not available' : isInv ? 'Established' : 'Violated'}
                       </span>
                     </td>
                   </tr>
@@ -1965,20 +1963,20 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
                   <td style={{ padding: '10px 14px', fontWeight: 600 }}>{row.construct}</td>
                   <td style={{ padding: '10px 14px' }}>{fmt(row.step3a_mean?.mean_diff ?? row.mean_diff)}</td>
                   <td style={{ padding: '10px 14px' }}>
-                    [{fmt(row.step3a_mean?.ci_lower ?? -0.2)}, {fmt(row.step3a_mean?.ci_upper ?? 0.2)}]
+                    {row.step3a_mean?.ci_lower == null || row.step3a_mean?.ci_upper == null ? '—' : `[${fmt(row.step3a_mean.ci_lower)}, ${fmt(row.step3a_mean.ci_upper)}]`}
                   </td>
                   <td style={{ padding: '10px 14px' }}>
-                    <span style={{ color: (row.step3a_mean?.equal ?? true) ? '#16a34a' : '#d97706', fontWeight: 600 }}>
-                      {(row.step3a_mean?.equal ?? true) ? 'Yes' : 'No'}
+                    <span style={{ color: row.step3a_mean?.equal == null ? 'var(--color-text-muted)' : row.step3a_mean.equal ? '#16a34a' : '#d97706', fontWeight: 600 }}>
+                      {row.step3a_mean?.equal == null ? '—' : row.step3a_mean.equal ? 'Yes' : 'No'}
                     </span>
                   </td>
                   <td style={{ padding: '10px 14px' }}>{fmt(row.step3b_variance?.var_ratio_log ?? row.var_ratio_log)}</td>
                   <td style={{ padding: '10px 14px' }}>
-                    [{fmt(row.step3b_variance?.ci_lower ?? -0.3)}, {fmt(row.step3b_variance?.ci_upper ?? 0.3)}]
+                    {row.step3b_variance?.ci_lower == null || row.step3b_variance?.ci_upper == null ? '—' : `[${fmt(row.step3b_variance.ci_lower)}, ${fmt(row.step3b_variance.ci_upper)}]`}
                   </td>
                   <td style={{ padding: '10px 14px' }}>
-                    <span style={{ color: (row.step3b_variance?.equal ?? true) ? '#16a34a' : '#d97706', fontWeight: 600 }}>
-                      {(row.step3b_variance?.equal ?? true) ? 'Yes' : 'No'}
+                    <span style={{ color: row.step3b_variance?.equal == null ? 'var(--color-text-muted)' : row.step3b_variance.equal ? '#16a34a' : '#d97706', fontWeight: 600 }}>
+                      {row.step3b_variance?.equal == null ? '—' : row.step3b_variance.equal ? 'Yes' : 'No'}
                     </span>
                   </td>
                 </tr>
@@ -2034,9 +2032,9 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
     const {
       group_col = 'Groups',
       groups = [],
-      fwer = 0.143,
-      sidak_alpha = 0.017,
-      bonferroni_alpha = 0.0167,
+      fwer = null,
+      sidak_alpha = null,
+      bonferroni_alpha = null,
       omnibus_paths = [],
       post_hoc_pairwise = [],
     } = analysisData;

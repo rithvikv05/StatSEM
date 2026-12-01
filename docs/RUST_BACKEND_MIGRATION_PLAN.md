@@ -1,5 +1,7 @@
 # StatSEM Python-to-Rust backend migration plan
 
+For the current native CB-SEM implementation and tested scope, see [CB-SEM](CBSEM.md). The original migration scope below predates this work.
+
 Status: migration in progress; not complete. Core PLS/PLSc, resampling, advanced effects, HCM, NCA, MGA/MICOM/CTA, power, FIMIX/POS, OTG/ex-post and integrated copula analyses have native implementations with development comparisons. Model/result/snapshot persistence is partial. Legacy analyses, full data services/persistence, reports, transport and desktop cutover remain pending. CB-SEM is explicitly deferred by the user (2026-11-08) and excluded from current completion requirements. Production still uses Python. See migration/README.md and verification-summary-release.json for current tested scope and migration/REFERENCE_CORRECTIONS.md for authorized corrections.
 Repository inspected: `/Users/rithvik/Documents/StatSEM`.
 Reference Git HEAD at inspection: `dceb0db4992981391ed57d84a74b26525fb4d340`.

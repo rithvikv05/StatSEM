@@ -1,3 +1,4 @@
+import { SearchField } from './SearchAction';
 import React, { useEffect, useRef, useState, useMemo } from 'react';
 import { useStore, type Study, type Workspace } from '../store';
 import { api, type RecentWorkspace } from '../utils/api';
@@ -212,28 +213,15 @@ export const StudyWorkspaceDropdown: React.FC<StudyWorkspaceDropdownProps> = ({
 
       {/* Search Input */}
       <div className="tab-menu-dropdown__search-wrap">
-        <span className="material-symbols-outlined tab-menu-dropdown__search-icon">search</span>
-        <input
-          ref={searchInputRef}
-          type="text"
-          className="tab-menu-dropdown__search-input"
-          placeholder="Search workspaces..."
+        <SearchField
+          inputRef={searchInputRef}
+          inputClassName="tab-menu-dropdown__search-input"
+          buttonClassName="tab-menu-dropdown__search-clear"
+          label="Search workspaces"
+          placeholder="Search workspaces…"
           value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
+          onChange={setSearchQuery}
         />
-        {searchQuery && (
-          <button
-            type="button"
-            className="tab-menu-dropdown__search-clear"
-            onClick={() => {
-              setSearchQuery('');
-              searchInputRef.current?.focus();
-            }}
-            title="Clear search"
-          >
-            <span className="material-symbols-outlined">close</span>
-          </button>
-        )}
       </div>
 
       {/* Workspaces List */}

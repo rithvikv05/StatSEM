@@ -130,7 +130,7 @@ def make_payload(path, rows, project, bootstrap):
         indicators=[dict(id=c, column=c) for c in columns],
         paths=[{'from': f'C{i-1}', 'to': f'C{i}'} for i in range(1, 20)])
     header = dict(project_path=str(project), columns=columns, spec=spec,
-                  n_boot=10000, seed=42, max_iter=300, tol=1e-7)
+                  n_boot=10000, seed=42, max_iter=300, tol=1e-7, include_raw_samples=False)
     rng = random.Random(42)
     ring = []
     for _ in range(min(rows, 4096)):
@@ -177,9 +177,6 @@ def run(app, output, name, rows=0, bootstrap=False, duration=45):
     directory = output/name
     directory.mkdir(parents=True, exist_ok=True)
     payload = directory/'request.json'
-    project = directory/'workspace/Stress.pls'
-    if rows:
-        make_payload(payload, rows, project, bootstrap)
     executable = str(app/'Contents/MacOS/app')
     before = set(processes())
     home = directory/'home'
@@ -225,7 +222,8 @@ def run(app, output, name, rows=0, bootstrap=False, duration=45):
             outcome['status'] = 'completed'
             return
         request(port, '/workspace/create', dict(folder_path=str(directory/'workspace'), name='Stress'))
-        request(port, '/workspace/add-project', dict(folder_path=str(directory/'workspace'), project_name='Stress'))
+        study = request(port, '/workspace/add-project', dict(folder_path=str(directory/'workspace'), project_name='Stress'))
+        make_payload(payload, rows, study['project_path'], bootstrap)
         monitor.phase = 'bootstrap' if bootstrap else 'pls'
         started = time.monotonic()
         result = request(port, '/project/bootstrap-start' if bootstrap else '/project/run-pls', payload=payload)
@@ -239,6 +237,11 @@ def run(app, output, name, rows=0, bootstrap=False, duration=45):
                 print(name, observations[-1], flush=True)
                 if state['status'] != 'running':
                     outcome['status'] = state['status']
+                    if state['status'] == 'completed':
+                        summary = state['results']['bootstrap']
+                        outcome['actual_samples'] = summary['actual_samples']
+                        outcome['parameters'] = len(summary['parameter_summary'])
+                        outcome['included_raw_samples'] = 'samples_matrix' in summary or 'samples_dict' in summary
                     break
                 time.sleep(2)
             else:
@@ -269,6 +272,8 @@ def run(app, output, name, rows=0, bootstrap=False, duration=45):
                 terminate(pid)
         (directory/'summary.json').write_text(json.dumps(outcome, indent=2)+'\n')
         print(json.dumps(outcome, indent=2), flush=True)
+    if outcome['status'] == 'failed':
+        raise RuntimeError(outcome['error'])
 
 
 if __name__ == '__main__':

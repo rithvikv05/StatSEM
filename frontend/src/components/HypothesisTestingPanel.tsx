@@ -1,12 +1,18 @@
 import React, { useState, useMemo } from 'react';
 import { useStore } from '../store';
 import { formatNumber, formatPValue, normalizeDecimalDigits } from '../utils/number-format';
+import { escapeHtml } from '../utils/tableExport';
 
 interface HypothesisTestingPanelProps {
   results: any;
   model?: any;
   onExportExcel?: () => void;
 }
+
+type Direction = '+' | '-' | '+/-';
+type Decision = 'Supported' | 'Not Supported' | 'Pending Bootstrapping' | 'Unavailable';
+
+const finite = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 
 interface HypothesisRow {
   id: string;
@@ -15,7 +21,7 @@ interface HypothesisRow {
   to: string;
   fromName: string;
   toName: string;
-  direction: '+' | '-' | '+/-';
+  direction: Direction;
   beta: number;
   mean?: number;
   se?: number;
@@ -25,7 +31,7 @@ interface HypothesisRow {
   ciHigh?: number;
   f2?: number;
   vif?: number;
-  supported: 'Supported' | 'Not Supported' | 'Pending Bootstrapping';
+  supported: Decision;
 }
 
 export const HypothesisTestingPanel: React.FC<HypothesisTestingPanelProps> = ({
@@ -37,8 +43,25 @@ export const HypothesisTestingPanel: React.FC<HypothesisTestingPanelProps> = ({
   const decimalDigits = normalizeDecimalDigits(settings.decimalDigits);
   const decimalSystem = settings.decimalSystem;
   const [copied, setCopied] = useState(false);
-  const [directions, setDirections] = useState<Record<string, '+' | '-' | '+/-'>>({});
+  const [directions, setDirections] = useState<Record<string, Direction>>({});
   const [customLabels, setCustomLabels] = useState<Record<string, string>>({});
+
+  const bootstrap = results?.significance ?? results?.bootstrap;
+  const bootstrapSettings = bootstrap?.settings;
+  const alpha = finite(bootstrapSettings?.significance_level) ?? 0.05;
+  const oneSided = bootstrapSettings?.tails === 'one';
+  const testedDirection: Direction = oneSided ? bootstrapSettings?.direction === 'negative' ? '-' : '+' : '+/-';
+  const confidence = Number((100 * (1 - (oneSided ? 2 : 1) * alpha)).toFixed(6));
+  const methodNames: Record<string, string> = { percentile: 'percentile', bias_corrected: 'bias-corrected', bca: 'BCa', studentized: 'studentized' };
+  const method = methodNames[bootstrapSettings?.ci_method];
+  const intervalLabel = bootstrapSettings ? `${confidence}% ${method ? `${method} ` : ''}CI` : 'Confidence interval';
+  const sampleSize = finite(results?.sample_size ?? results?.n_samples ?? results?.n_observations);
+  const resamples = finite(bootstrap?.actual_samples ?? bootstrap?.n_boot);
+  const calculationNote = [
+    sampleSize != null && `N = ${sampleSize}.`,
+    resamples != null && `Bootstrap resamples used = ${resamples}.`,
+    bootstrapSettings && `Decision uses α = ${alpha} and a ${oneSided ? `one-sided ${testedDirection === '+' ? 'positive' : 'negative'}` : 'two-sided'} test.`,
+  ].filter(Boolean).join(' ');
 
   // Helper to resolve construct display names
   const constructNameMap = useMemo(() => {
@@ -59,11 +82,19 @@ export const HypothesisTestingPanel: React.FC<HypothesisTestingPanelProps> = ({
 
     const rows: HypothesisRow[] = [];
     const struct = results.structural || {};
-    const sig = results.significance || {};
+    const sig = bootstrap || {};
     const qual = results.quality_criteria || {};
     const f2Map = qual.f_squared || struct.f_squared || {};
     const vifMap = qual.inner_vif || struct.inner_vif || {};
     const params = sig.parameters || {};
+    const decision = (p: number | undefined, beta: number, dir: Direction): Decision => {
+      if (p === undefined) return bootstrap ? 'Unavailable' : 'Pending Bootstrapping';
+      const signMatches = dir === '+/-' || (dir === '+' ? beta > 0 : beta < 0);
+      return p < alpha && signMatches ? 'Supported' : 'Not Supported';
+    };
+    const interval = (value: any, side: 0 | 1) => finite(
+      value[side === 0 ? 'ci_low' : 'ci_high'] ?? (bootstrapSettings ? undefined : value.ci_percentile?.[side] ?? value.ci_bca?.[side])
+    );
 
     // 1. If sig.paths is populated (standard bootstrap output)
     if (Array.isArray(sig.paths) && sig.paths.length > 0) {
@@ -72,26 +103,14 @@ export const HypothesisTestingPanel: React.FC<HypothesisTestingPanelProps> = ({
         const to = p.to;
         const key = `${from}->${to}`;
         const defaultLabel = `H${idx + 1}`;
-        const dir = directions[key] || '+';
+        const dir = oneSided ? testedDirection : directions[key] ?? testedDirection;
 
         // lookup f2 (could be indexed [to][from] or [from][to])
         const f2 = f2Map[to]?.[from] ?? f2Map[from]?.[to];
         const vif = vifMap[to]?.[from] ?? vifMap[from]?.[to];
 
         const beta = p.original ?? 0;
-        const pVal = p.p_value;
-        const isSignificant = pVal !== undefined && pVal < 0.05;
-
-        let supported: 'Supported' | 'Not Supported' | 'Pending Bootstrapping' = 'Not Supported';
-        if (pVal === undefined) {
-          supported = 'Pending Bootstrapping';
-        } else if (dir === '+') {
-          supported = isSignificant && beta > 0 ? 'Supported' : 'Not Supported';
-        } else if (dir === '-') {
-          supported = isSignificant && beta < 0 ? 'Supported' : 'Not Supported';
-        } else {
-          supported = isSignificant ? 'Supported' : 'Not Supported';
-        }
+        const pVal = finite(p.p_value);
 
         rows.push({
           id: key,
@@ -106,11 +125,11 @@ export const HypothesisTestingPanel: React.FC<HypothesisTestingPanelProps> = ({
           se: p.se,
           tStat: p.t_stat,
           pValue: pVal,
-          ciLow: p.ci_low ?? p.ci_percentile?.[0] ?? p.ci_bca?.[0],
-          ciHigh: p.ci_high ?? p.ci_percentile?.[1] ?? p.ci_bca?.[1],
+          ciLow: interval(p, 0),
+          ciHigh: interval(p, 1),
           f2,
           vif,
-          supported,
+          supported: decision(pVal, beta, dir),
         });
       });
       return rows;
@@ -127,7 +146,7 @@ export const HypothesisTestingPanel: React.FC<HypothesisTestingPanelProps> = ({
           const to = target;
           const key = `${from}->${to}`;
           const defaultLabel = `H${count++}`;
-          const dir = directions[key] || '+';
+          const dir = oneSided ? testedDirection : directions[key] ?? testedDirection;
 
           const paramKey = `path:${from}->${to}`;
           const pData = params[paramKey] || {};
@@ -136,19 +155,7 @@ export const HypothesisTestingPanel: React.FC<HypothesisTestingPanelProps> = ({
           const vif = vifMap[to]?.[from] ?? vifMap[from]?.[to];
 
           const beta = Number(betaVal);
-          const pVal = pData.p_value;
-          const isSignificant = pVal !== undefined && pVal < 0.05;
-
-          let supported: 'Supported' | 'Not Supported' | 'Pending Bootstrapping' = 'Pending Bootstrapping';
-          if (pVal !== undefined) {
-            if (dir === '+') {
-              supported = isSignificant && beta > 0 ? 'Supported' : 'Not Supported';
-            } else if (dir === '-') {
-              supported = isSignificant && beta < 0 ? 'Supported' : 'Not Supported';
-            } else {
-              supported = isSignificant ? 'Supported' : 'Not Supported';
-            }
-          }
+          const pVal = finite(pData.p_value);
 
           rows.push({
             id: key,
@@ -163,18 +170,18 @@ export const HypothesisTestingPanel: React.FC<HypothesisTestingPanelProps> = ({
             se: pData.se,
             tStat: pData.t_stat,
             pValue: pVal,
-            ciLow: pData.ci_low ?? pData.ci_percentile?.[0],
-            ciHigh: pData.ci_high ?? pData.ci_percentile?.[1],
+            ciLow: interval(pData, 0),
+            ciHigh: interval(pData, 1),
             f2,
             vif,
-            supported,
+            supported: decision(pVal, beta, dir),
           });
         });
       }
     });
 
     return rows;
-  }, [results, model, directions, customLabels, constructNameMap]);
+  }, [results, bootstrap, bootstrapSettings, alpha, oneSided, testedDirection, directions, customLabels, constructNameMap]);
 
   const getEffectSizeRating = (f2: number | undefined) => {
     if (f2 === undefined || isNaN(f2)) return '—';
@@ -190,7 +197,7 @@ export const HypothesisTestingPanel: React.FC<HypothesisTestingPanelProps> = ({
   const fmtP = (v: number | undefined, decimals = decimalDigits) =>
     formatPValue(v, decimals, decimalSystem);
 
-  const handleDirectionChange = (id: string, newDir: '+' | '-' | '+/-') => {
+  const handleDirectionChange = (id: string, newDir: Direction) => {
     setDirections(prev => ({ ...prev, [id]: newDir }));
   };
 
@@ -217,7 +224,7 @@ export const HypothesisTestingPanel: React.FC<HypothesisTestingPanelProps> = ({
               <th style="padding: 6px 8px; text-align: right;">Std. Error</th>
               <th style="padding: 6px 8px; text-align: right;">t-Value</th>
               <th style="padding: 6px 8px; text-align: right;">p-Value</th>
-              <th style="padding: 6px 8px; text-align: center;">95% BCa CI</th>
+              <th style="padding: 6px 8px; text-align: center;">${intervalLabel}</th>
               <th style="padding: 6px 8px; text-align: right;">f²</th>
               <th style="padding: 6px 8px; text-align: left;">Effect Size</th>
               <th style="padding: 6px 8px; text-align: center;">Decision</th>
@@ -226,8 +233,8 @@ export const HypothesisTestingPanel: React.FC<HypothesisTestingPanelProps> = ({
           <tbody>
             ${hypotheses.map(h => `
               <tr style="border-bottom: 0.5pt solid #ddd;">
-                <td style="padding: 5px 8px; font-weight: bold;">${h.label}</td>
-                <td style="padding: 5px 8px;">${h.fromName} → ${h.toName}</td>
+                <td style="padding: 5px 8px; font-weight: bold;">${escapeHtml(h.label)}</td>
+                <td style="padding: 5px 8px;">${escapeHtml(h.fromName)} → ${escapeHtml(h.toName)}</td>
                 <td style="padding: 5px 8px; text-align: center;">${h.direction}</td>
                 <td style="padding: 5px 8px; text-align: right;">${fmt(h.beta)}</td>
                 <td style="padding: 5px 8px; text-align: right;">${fmt(h.mean)}</td>
@@ -244,7 +251,7 @@ export const HypothesisTestingPanel: React.FC<HypothesisTestingPanelProps> = ({
           <tfoot>
             <tr style="border-top: 1.5pt solid black;">
               <td colspan="12" style="padding-top: 6px; font-size: 9.5pt; font-style: italic; color: #333;">
-                Note. N = ${results?.sample_size || '—'}. Bootstrap resamples = 5,000. BCa CI = Bias-corrected and accelerated confidence interval. *p &lt; .05, **p &lt; .01, ***p &lt; .001. Decision based on α = .05 (one-tailed or two-tailed as indicated).
+                ${calculationNote ? `Note. ${calculationNote}` : ''}
               </td>
             </tr>
           </tfoot>
@@ -253,7 +260,7 @@ export const HypothesisTestingPanel: React.FC<HypothesisTestingPanelProps> = ({
 
       // Build Plain Text Tab-Delimited
       const text = [
-        'Hypothesis\tStructural Relationship\tDirect.\tStd. Beta (β)\tSample Mean\tStd. Error\tt-Value\tp-Value\t95% BCa CI\tf²\tEffect Size\tDecision',
+        `Hypothesis\tStructural Relationship\tDirect.\tStd. Beta (β)\tSample Mean\tStd. Error\tt-Value\tp-Value\t${intervalLabel}\tf²\tEffect Size\tDecision`,
         ...hypotheses.map(h =>
           `${h.label}\t${h.fromName} -> ${h.toName}\t${h.direction}\t${fmt(h.beta)}\t${fmt(h.mean)}\t${fmt(h.se)}\t${fmt(h.tStat)}\t${h.pValue !== undefined ? fmtP(h.pValue) : '—'}\t[${fmt(h.ciLow)}, ${fmt(h.ciHigh)}]\t${fmt(h.f2)}\t${getEffectSizeRating(h.f2)}\t${h.supported}`
         ),
@@ -311,7 +318,7 @@ export const HypothesisTestingPanel: React.FC<HypothesisTestingPanelProps> = ({
             </span>
           </div>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--color-text-muted)' }}>
-            Empirical evaluation of hypothesized structural relationships with significance testing, 95% BCa CIs, and Cohen's effect sizes.
+            Empirical evaluation of hypothesized structural relationships with significance testing, confidence intervals, and Cohen's effect sizes.
           </p>
         </div>
 
@@ -398,7 +405,7 @@ export const HypothesisTestingPanel: React.FC<HypothesisTestingPanelProps> = ({
         }}>
           <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>Significance Threshold</div>
           <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--color-text-primary)', marginTop: 6 }}>
-            α = 0.05 (95% CI)
+            α = {alpha}
           </div>
         </div>
       </div>
@@ -422,7 +429,7 @@ export const HypothesisTestingPanel: React.FC<HypothesisTestingPanelProps> = ({
               <th style={{ textAlign: 'right' }}>SE</th>
               <th style={{ textAlign: 'right' }}>t-Stat</th>
               <th style={{ textAlign: 'right' }}>p-Value</th>
-              <th style={{ textAlign: 'center' }}>95% BCa CI</th>
+              <th style={{ textAlign: 'center' }}>{intervalLabel}</th>
               <th style={{ textAlign: 'right' }}>f²</th>
               <th>Effect Size</th>
               <th style={{ textAlign: 'center', width: '120px' }}>Decision</th>
@@ -437,8 +444,8 @@ export const HypothesisTestingPanel: React.FC<HypothesisTestingPanelProps> = ({
               </tr>
             ) : (
               hypotheses.map((h) => {
-                const isSig = h.pValue !== undefined && h.pValue < 0.05;
-                const isVerySig = h.pValue !== undefined && h.pValue < 0.001;
+                const isSig = h.pValue !== undefined && h.pValue < alpha;
+                const isVerySig = isSig && h.pValue! < 0.001;
 
                 return (
                   <tr key={h.id}>
@@ -470,6 +477,7 @@ export const HypothesisTestingPanel: React.FC<HypothesisTestingPanelProps> = ({
                     <td style={{ textAlign: 'center' }}>
                       <select
                         value={h.direction}
+                        disabled={oneSided}
                         onChange={(e) => handleDirectionChange(h.id, e.target.value as any)}
                         style={{
                           fontSize: 12,
@@ -498,7 +506,7 @@ export const HypothesisTestingPanel: React.FC<HypothesisTestingPanelProps> = ({
                     </td>
                     <td style={{ textAlign: 'right', fontWeight: 600 }}>
                       {h.tStat !== undefined ? (
-                        <span style={{ color: (h.tStat >= 1.96 || h.tStat <= -1.96) ? 'var(--color-text-primary)' : 'var(--color-text-muted)' }}>
+                        <span style={{ color: isSig ? 'var(--color-text-primary)' : 'var(--color-text-muted)' }}>
                           {fmt(h.tStat)}
                         </span>
                       ) : '—'}
@@ -512,7 +520,7 @@ export const HypothesisTestingPanel: React.FC<HypothesisTestingPanelProps> = ({
                           {fmtP(h.pValue)}
                         </span>
                       ) : (
-                        <span style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>Pending Boot</span>
+                        <span style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>—</span>
                       )}
                     </td>
                     <td style={{ textAlign: 'center', fontSize: 12, fontFamily: 'monospace' }}>
@@ -583,7 +591,7 @@ export const HypothesisTestingPanel: React.FC<HypothesisTestingPanelProps> = ({
                           color: 'var(--color-text-muted)',
                           border: '1px solid var(--color-border-subtle)',
                         }}>
-                          Pending Boot
+                          {h.supported}
                         </span>
                       )}
                     </td>
@@ -606,7 +614,7 @@ export const HypothesisTestingPanel: React.FC<HypothesisTestingPanelProps> = ({
         color: 'var(--color-text-muted)',
         lineHeight: 1.6,
       }}>
-        <strong>Reporting Standards Note:</strong> Hypotheses decision criteria follow Hair, J. F., Hult, G. T. M., Ringle, C. M., &amp; Sarstedt, M. (2022). <em>A Primer on Partial Least Squares Structural Equation Modeling (PLS-SEM)</em> (3rd ed.). SAGE. Cohen's <em>f</em>² guidelines: 0.02 (small), 0.15 (medium), 0.35 (large). Confidence intervals are 95% bias-corrected and accelerated (BCa) based on 5,000 bootstrap resamples.
+        <strong>Reporting Standards Note:</strong> Hypotheses decision criteria follow Hair, J. F., Hult, G. T. M., Ringle, C. M., &amp; Sarstedt, M. (2022). <em>A Primer on Partial Least Squares Structural Equation Modeling (PLS-SEM)</em> (3rd ed.). SAGE. Cohen's <em>f</em>² guidelines: 0.02 (small), 0.15 (medium), 0.35 (large). {calculationNote}
       </div>
     </div>
   );

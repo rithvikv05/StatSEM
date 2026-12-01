@@ -22,8 +22,16 @@ export const BootstrapInference: React.FC<{
   const ciMethod = significance?.settings?.ci_method;
   const ciNames: Record<string, string> = { percentile: 'Percentile', bias_corrected: 'Bias-corrected', bca: 'BCa', studentized: 'Studentized' };
   const alpha = significance?.settings?.significance_level;
-  const intervalLabel = typeof alpha === 'number' ? `${fmt((1 - alpha) * 100)}% CI` : 'Confidence interval';
+  const oneSided = significance?.settings?.tails === 'one';
+  const confidence = typeof alpha === 'number' ? 1 - (oneSided ? 2 : 1) * alpha : undefined;
+  const intervalLabel = confidence != null && confidence > 0
+    ? `${Number((confidence * 100).toFixed(6))}% CI`
+    : 'Confidence interval';
   return <>
+    {typeof significance?.actual_samples === 'number' && typeof significance?.n_boot === 'number' &&
+      <p>Successful bootstrap samples: {significance.actual_samples} / {significance.n_boot}.</p>}
+    {Array.isArray(significance?.warnings) && significance.warnings.map((warning: string, index: number) =>
+      <p role="alert" key={index}>{warning}</p>)}
     <table className="scientific-table">
       <thead><tr><th>{section === 'paths' ? 'Path' : 'Construct'}</th>{section === 'loadings' && <th>Indicator</th>}<th>Original</th><th>Sample mean</th><th>Std. error</th><th>t-statistic</th><th>p-value</th><th>{intervalLabel}</th></tr></thead>
       <tbody>{rows.length ? rows.map((row: any, index: number) => {

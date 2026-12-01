@@ -4,12 +4,14 @@ Run after `cargo build`: python3 tests/numpy_reference.py
 Requires NumPy and SciPy; these are optional reference-check dependencies.
 """
 import json
+import os
 import subprocess
+from urllib.request import Request, urlopen
 from pathlib import Path
 import numpy as np
-from scipy.stats import norm
+from scipy.stats import norm, ttest_ind, ttest_rel
 
-binary = Path(__file__).resolve().parents[1] / "target" / "debug" / "statsem-engine"
+binary = Path(__file__).resolve().parents[1] / "target" / "debug" / ("statsem-engine.exe" if os.name == "nt" else "statsem-engine")
 n = 72
 x = np.linspace(-2.5, 2.5, n)
 y = 0.7 * x + 0.42 * np.sin(np.arange(n) * 1.37)
@@ -82,3 +84,32 @@ for item in cta["constructs"][0]["tetrads"]:
     assert min(abs(item["original_value"] - expected) for expected in tetrads) < 1e-9
     np.testing.assert_allclose(item["p_value"], 2 * norm.sf(abs(item["t_statistic"])), atol=1e-7)
 print("NumPy/SciPy checks passed: bootstrap estimates, SE, percentile and studentized intervals, prediction RMSE and Q², CTA tetrads and p-values.")
+
+# Exercise the public dataset-statistics route, including very small p-values.
+rng = np.random.default_rng(4017)
+with subprocess.Popen([str(binary), "--host", "127.0.0.1", "--port", "0"],
+                      stdout=subprocess.PIPE, text=True) as server:
+    try:
+        ready = server.stdout.readline().strip()
+        assert ready.startswith("STATSEM_READY http://127.0.0.1:"), ready
+        endpoint = ready.split()[1] + "/dataset/statistics"
+        for n in (5, 40, 501, 3000):
+            x = rng.normal(size=n)
+            y = rng.normal(scale=1.8, size=n)
+            for shift in (0, 0.1, 1, 4):
+                shifted = y + shift
+                for kind in ("paired", "welch"):
+                    body = {"a": x.tolist(), "b": shifted.tolist(), "test": kind}
+                    request = Request(endpoint, data=json.dumps(body).encode(),
+                                      headers={"Content-Type": "application/json"})
+                    with urlopen(request, timeout=15) as response:
+                        result = json.load(response)
+                    expected = ttest_rel(x, shifted) if kind == "paired" else ttest_ind(x, shifted, equal_var=False)
+                    np.testing.assert_allclose(
+                        [result["t"], result["df"], result["p_value"]],
+                        [expected.statistic, expected.df, expected.pvalue],
+                        rtol=2e-10, atol=0, err_msg=f"{kind}, n={n}, shift={shift}",
+                    )
+    finally:
+        server.kill()
+print("32 paired and Welch HTTP reference comparisons passed.")

@@ -1,3 +1,5 @@
+import { SearchAction } from '../components/SearchAction';
+import { modelFamilies, modelFamily, type ModelFamily } from '../utils/model-families';
 import React, { useState, useRef, useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useStore, getStudyDatasets, type Study } from '../store';
@@ -16,7 +18,7 @@ export const formatModelType = (type?: string): string => {
   const clean = type.trim().toLowerCase().replace(/[-_\s]+/g, '');
   if (clean === 'pls' || clean === 'plssem') return 'PLS-SEM';
   if (clean === 'cbsem' || clean === 'cb') return 'CB-SEM';
-  if (clean === 'regression') return 'Regression';
+  if (clean === 'regression' || clean === 'pathanalysis' || clean === 'process') return modelFamily(type);
   return type.toUpperCase();
 };
 
@@ -100,7 +102,7 @@ const Dashboard = () => {
   const [isModelModalOpen, setModelModalOpen] = useState(false);
   const [modelModalStudyId, setModelModalStudyId] = useState<string>('');
   const [modelName, setModelName] = useState('');
-  const [modelType, setModelType] = useState('PLS-SEM');
+  const [modelType, setModelType] = useState<ModelFamily>('PLS-SEM');
 
   const [workspaceSubTab, setWorkspaceSubTab] = useState<'studies' | 'archive'>('studies');
 
@@ -550,22 +552,12 @@ const Dashboard = () => {
                         className="studies-inline-search"
                         value={studyQuery}
                         onChange={(event) => setStudyQuery(event.target.value)}
-                        onBlur={() => {
-                          if (!studyQuery) setIsStudySearchOpen(false);
+                        onKeyDown={event => { if (event.key === 'Escape') { setStudyQuery(''); setIsStudySearchOpen(false); } }}
+                        onBlur={event => {
+                          if (!studyQuery && !event.relatedTarget?.matches('[data-search-action]')) setIsStudySearchOpen(false);
                         }}
                         placeholder={workspaceSubTab === 'studies' ? "Filter studies…" : "Filter archive…"}
                       />
-                      {studyQuery && (
-                        <button
-                          className="inline-search-clear"
-                          type="button"
-                          aria-label="Clear study search"
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => setStudyQuery('')}
-                        >
-                          ×
-                        </button>
-                      )}
                     </div>
                   ) : (
                     <span style={{ color: 'var(--color-text-secondary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -575,8 +567,7 @@ const Dashboard = () => {
                       </span>
                     </span>
                   )}
-                  <button
-                    type="button"
+                  <SearchAction
                     style={{
                       padding: '2px',
                       borderRadius: 'var(--radius-sm)',
@@ -588,16 +579,13 @@ const Dashboard = () => {
                       background: 'transparent',
                       cursor: 'pointer',
                     }}
-                    title="Filter studies"
+                    active={isStudySearchOpen}
+                    label="Filter studies"
                     onClick={() => {
                       setIsStudySearchOpen((open) => !open);
                       if (isStudySearchOpen) setStudyQuery('');
                     }}
-                  >
-                    <span className="material-symbols-outlined" style={{ fontSize: '15px' }}>
-                      search
-                    </span>
-                  </button>
+                  />
                 </div>
                 <div style={{display: 'flex', alignItems: 'center', gap: '16px'}}>
                   {/* Inline Sort Control */}
@@ -1338,91 +1326,27 @@ const Dashboard = () => {
               <input className="modal__input" id="modal-model-name" value={modelName} onChange={e => setModelName(e.target.value)} type="text" placeholder="e.g., Structural Model" autoComplete="off" spellCheck="false" autoFocus />
             </div>
             <div className="modal__field">
-              <label className="modal__label">Model Type</label>
-              <div
-                className="subheader__switcher"
-                style={{
-                  display: 'flex',
-                  width: '100%',
-                  padding: '3px',
-                  borderRadius: 'var(--radius-md, 6px)',
-                  background: 'var(--color-bg-raised, rgba(0, 0, 0, 0.04))',
-                  border: '1px solid var(--color-border-subtle)',
-                  boxSizing: 'border-box',
-                  gap: '4px'
-                }}
-              >
-                <button
-                  type="button"
-                  className="subheader__switcher-btn active"
-                  style={{
-                    flex: 1,
-                    padding: '6px 12px',
-                    fontSize: '12px',
-                    fontWeight: 600,
-                    borderRadius: '4px',
-                    border: 'none',
-                    background: 'var(--color-bg-base)',
-                    color: 'var(--color-accent, #6B4EE6)',
-                    boxShadow: '0 1px 3px rgba(0, 0, 0, 0.08)',
-                    cursor: 'default',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  <span>PLS-SEM</span>
-                </button>
-                <button
-                  type="button"
-                  disabled
-                  className="subheader__switcher-btn"
-                  style={{
-                    flex: 1,
-                    padding: '6px 12px',
-                    fontSize: '12px',
-                    fontWeight: 500,
-                    borderRadius: '4px',
-                    border: 'none',
-                    background: 'transparent',
-                    color: 'var(--color-text-muted)',
-                    opacity: 0.45,
-                    cursor: 'not-allowed',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                  title="CB-SEM is under development"
-                >
-                  <span>CB-SEM</span>
-                </button>
-                <button
-                  type="button"
-                  disabled
-                  className="subheader__switcher-btn"
-                  style={{
-                    flex: 1,
-                    padding: '6px 12px',
-                    fontSize: '12px',
-                    fontWeight: 500,
-                    borderRadius: '4px',
-                    border: 'none',
-                    background: 'transparent',
-                    color: 'var(--color-text-muted)',
-                    opacity: 0.45,
-                    cursor: 'not-allowed',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                  title="Regression is under development"
-                >
-                  <span>Regression</span>
-                </button>
-              </div>
-              <div style={{ fontSize: '11px', color: 'var(--color-text-muted)', marginTop: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <span className="material-symbols-outlined" style={{ fontSize: '13px' }}>info</span>
-                <span>CB-SEM and Regression are under development.</span>
+              <label className="modal__label" id="model-type-label">Model type</label>
+              <div className="subheader__switcher model-family-switcher" role="radiogroup" aria-labelledby="model-type-label"
+                style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', position: 'relative', padding: 4, gap: 2 }}>
+                <span aria-hidden="true" style={{ position: 'absolute', insetBlock: 4, left: 4,
+                  width: 'calc((100% - 8px) / 5)', borderRadius: 5, background: 'var(--color-bg-base)',
+                  transform: `translateX(${modelFamilies.indexOf(modelType) * 100}%)`,
+                  transition: 'transform 160ms ease' }} />
+                {modelFamilies.map((family, index) => (
+                  <button type="button" role="radio" key={family} aria-checked={modelType === family} tabIndex={modelType === family ? 0 : -1}
+                    className="subheader__switcher-btn" style={{ position: 'relative', minWidth: 0, padding: '6px 2px', fontSize: 12, whiteSpace: 'normal',
+                      fontWeight: modelType === family ? 700 : 500, background: 'transparent' }}
+                    onClick={() => setModelType(family)}
+                    onKeyDown={event => {
+                      const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0;
+                      if (!step && event.key !== 'Home' && event.key !== 'End') return;
+                      event.preventDefault();
+                      const next = event.key === 'Home' ? 0 : event.key === 'End' ? modelFamilies.length - 1 : (index + step + modelFamilies.length) % modelFamilies.length;
+                      setModelType(modelFamilies[next]);
+                      (event.currentTarget.parentElement?.querySelectorAll('button')[next])?.focus();
+                    }}>{family}</button>
+                ))}
               </div>
             </div>
           </div>

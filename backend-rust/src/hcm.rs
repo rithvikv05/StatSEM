@@ -194,7 +194,7 @@ pub fn reliability(loadings: &[f64], corr: &[Vec<f64>]) -> Value {
 fn vifs(ids: &[String], cols: &[Vec<f64>]) -> Value {
     Value::Object(
         ids.iter()
-            .zip(pls::vif(cols))
+            .zip(pls::vif(cols, None))
             .map(|(id, v)| (id.clone(), json!(v)))
             .collect(),
     )

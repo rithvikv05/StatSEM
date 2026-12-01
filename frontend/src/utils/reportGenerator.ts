@@ -1,5 +1,8 @@
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
+import { createHtmlReport } from './reportHtml';
+import type { ReactNode } from 'react';
+import reportLogo from '../../public/favicon.png?inline';
+import { jsPDF } from 'jspdf';
+import { autoTable } from 'jspdf-autotable';
 import {
   Document,
   Packer,
@@ -15,10 +18,14 @@ import {
 } from 'docx';
 import { isTauri } from '@tauri-apps/api/core';
 import { prepareDiagramSvg, rasterizeDiagram } from './diagram-export';
-import { formatPValue } from './number-format';
+import { formatPValue, isDisplayedNumber } from './number-format';
 
 export interface ReportConfig {
   modelName: string;
+  subjectLabel?: string;
+  calculationName?: string;
+  reportTitle?: string;
+  renderDiagram?: () => ReactNode;
   studyName?: string;
   datasetName?: string;
   plsResults: any;
@@ -43,6 +50,7 @@ export interface ReportConfig {
 
 export interface ReportSectionData {
   title: string;
+  group?: string;
   subtitle?: string;
   headers: string[];
   rows: string[][];
@@ -72,11 +80,12 @@ export function sanitizePdfText(str: any): string {
     .replace(/λ²/g, 'Loading^2')
     .replace(/λ/g, 'Loading')
     .replace(/χ²/g, 'Chi-Square')
+    .replace(/η²/g, 'eta^2')
     .replace(/R²/g, 'R^2')
     .replace(/f²/g, 'f^2')
     .replace(/²/g, '^2')
     .replace(/×/g, 'x')
-    .replace(/[—–]/g, '-')
+    .replace(/[—–−]/g, '-')
     .replace(/[“”]/g, '"')
     .replace(/[‘’]/g, "'")
     .replace(/\s{2,}/g, ' ')
@@ -89,6 +98,8 @@ export function sanitizePdfText(str: any): string {
 export function compileReportData(config: ReportConfig): {
   metadata: {
     modelName: string;
+    calculationName: string;
+    reportTitle: string;
     studyName: string;
     datasetName: string;
     timestamp: string;
@@ -155,10 +166,12 @@ export function compileReportData(config: ReportConfig): {
 
   const metadata = {
     modelName: modelName || 'Model',
+    calculationName: config.calculationName || (plsResults?.is_consistent ? 'Consistent PLS-SEM' : 'PLS-SEM'),
+    reportTitle: config.reportTitle || 'Results report',
     studyName: studyName || 'Study',
     datasetName: datasetName || 'Dataset',
     timestamp: new Date().toLocaleString(),
-    nSamples: plsResults?.n_samples ?? 0,
+    nSamples: plsResults?.n_samples ?? plsResults?.n_observations ?? plsResults?.sample_size ?? 0,
     iterations: plsResults?.iterations ?? 0,
     converged: plsResults?.converged !== false,
     isConsistent: !!plsResults?.is_consistent,
@@ -708,10 +721,26 @@ async function captureDiagramDataUrl(svgElement: SVGSVGElement | null): Promise<
   }
 }
 
+async function reportDiagram(config: ReportConfig) {
+  if (config.includeDiagram === false) return null;
+  if (config.svgElement) return captureDiagramDataUrl(config.svgElement);
+  if (!config.renderDiagram) return null;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const holder = document.createElement('div');
+  holder.style.cssText = 'position:fixed;left:-10000px;top:0;width:880px;height:560px;pointer-events:none';
+  holder.innerHTML = renderToStaticMarkup(config.renderDiagram());
+  document.body.appendChild(holder);
+  try {
+    return await captureDiagramDataUrl(holder.querySelector('svg'));
+  } finally {
+    holder.remove();
+  }
+}
+
 /**
  * Downloads or saves a file across Web and Desktop (Tauri).
  */
-async function saveReportFile(blob: Blob, filename: string, filterName: string, ext: string): Promise<void> {
+async function saveReportFile(blob: Blob, filename: string, filterName: string, ext: string): Promise<boolean> {
   if (isTauri()) {
     try {
       const { save } = await import('@tauri-apps/plugin-dialog');
@@ -719,10 +748,10 @@ async function saveReportFile(blob: Blob, filename: string, filterName: string, 
         defaultPath: filename,
         filters: [{ name: filterName, extensions: [ext] }],
       });
-      if (!destination) return;
+      if (!destination) return false;
       const { writeFile } = await import('@tauri-apps/plugin-fs');
       await writeFile(destination, new Uint8Array(await blob.arrayBuffer()));
-      return;
+      return true;
     } catch (err) {
       console.warn('Tauri save failed, falling back to browser download:', err);
     }
@@ -736,214 +765,211 @@ async function saveReportFile(blob: Blob, filename: string, filterName: string, 
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return true;
 }
 
 /**
  * ═══ EXPORT PDF REPORT ═══
  * Generates a publication-quality PDF report with cover, diagram, and all tables.
  */
-export async function exportPdfReport(config: ReportConfig): Promise<void> {
+export async function buildPdfReport(config: ReportConfig) {
   const { metadata, sections } = compileReportData(config);
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
-  const pageWidth = doc.internal.pageSize.getWidth();
-  const pageHeight = doc.internal.pageSize.getHeight();
-  const margin = 40;
-  const contentWidth = pageWidth - margin * 2;
-
-  let diagramInfo: { dataUrl: string; width: number; height: number } | null = null;
-  if (config.includeDiagram !== false && config.svgElement) {
-    diagramInfo = await captureDiagramDataUrl(config.svgElement);
+  const diagram = await reportDiagram(config);
+  const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+  const width = doc.internal.pageSize.getWidth();
+  const height = doc.internal.pageSize.getHeight();
+  const margin = 54;
+  const textWidth = width - 2 * margin;
+  const pageNumber = () => doc.getCurrentPageInfo().pageNumber;
+  const color = (muted = false) => doc.setTextColor(muted ? '#615a71' : '#201c31');
+  const wrap = (text: string, max = textWidth) => doc.splitTextToSize(sanitizePdfText(text), max) as string[];
+  const entries = [
+    ...(diagram ? [{ title: 'Model diagram', page: 0 }] : []),
+    ...sections.map((section, index) => ({ title: `Table ${index + 1}. ${section.title}`, page: 0 })),
+  ];
+  doc.setProperties({ title: sanitizePdfText(`${metadata.modelName} - ${metadata.reportTitle}`), author: 'StatSEM', subject: metadata.calculationName });
+  doc.addImage(reportLogo, 'PNG', margin, 72, 35, 35);
+  doc.setFont('helvetica', 'bold').setFontSize(16).setTextColor('#5339a5');
+  doc.text('StatSEM', margin + 48, 94);
+  doc.setDrawColor('#5e469e').setLineWidth(1.2).line(margin, 120, width - margin, 120);
+  doc.setFont('times', 'bold').setFontSize(29);
+  color();
+  const title = wrap(metadata.modelName);
+  doc.text(title, margin, 170);
+  let y = 170 + title.length * 34;
+  doc.setFont('times', 'italic').setFontSize(17);
+  for (const line of wrap(metadata.reportTitle)) { doc.text(line, margin, y); y += 21; }
+  y += 24;
+  const metadataFields: Array<[string, string | number]> = [
+    ['Calculation', metadata.calculationName], ['Study', metadata.studyName], ['Dataset', metadata.datasetName],
+    ['Generated', metadata.timestamp], ['Tables', sections.length],
+    ...(metadata.nSamples ? [['Observations', metadata.nSamples] as [string, number]] : []),
+  ];
+  for (const [label, value] of metadataFields) {
+    if (y > height - 100) { doc.addPage(); y = 78; }
+    doc.setFont('helvetica', 'bold').setFontSize(10);
+    doc.text(label, margin, y);
+    doc.setFont('times', 'normal').setFontSize(12);
+    const lines = wrap(String(value), textWidth - 108);
+    doc.text(lines, margin + 108, y);
+    y += Math.max(25, lines.length * 15 + 9);
   }
 
-  // --- Title / Header Banner ---
-  doc.setFillColor(30, 41, 59); // Slate-800
-  doc.rect(margin, margin, contentWidth, 68, 'F');
-
-  doc.setTextColor(255, 255, 255);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(18);
-  doc.text(sanitizePdfText('StatSEM | PLS-SEM Analysis Report'), margin + 16, margin + 28);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(10);
-  doc.setTextColor(203, 213, 225);
-  doc.text(
-    sanitizePdfText(`Model: ${metadata.modelName}  |  Study: ${metadata.studyName}  |  Generated: ${metadata.timestamp}`),
-    margin + 16,
-    margin + 48
-  );
-
-  let cursorY = margin + 84;
-
-  // --- Executive Summary Box ---
-  doc.setFillColor(248, 250, 252);
-  doc.setDrawColor(226, 232, 240);
-  doc.roundedRect(margin, cursorY, contentWidth, 48, 4, 4, 'FD');
-
-  doc.setFontSize(9);
-  doc.setTextColor(100, 116, 139);
-  doc.setFont('helvetica', 'bold');
-  doc.text('SAMPLE SIZE', margin + 14, cursorY + 18);
-  doc.text('ESTIMATION', margin + 110, cursorY + 18);
-  doc.text('CONVERGENCE', margin + 230, cursorY + 18);
-  doc.text('ITERATIONS', margin + 350, cursorY + 18);
-  doc.text('WEIGHTING', margin + 440, cursorY + 18);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(11);
-  doc.setTextColor(15, 23, 42);
-  doc.text(`N = ${metadata.nSamples}`, margin + 14, cursorY + 36);
-  doc.text(metadata.isConsistent ? 'Consistent PLS' : 'Standard PLS', margin + 110, cursorY + 36);
-  doc.setTextColor(metadata.converged ? 22 : 220, metadata.converged ? 101 : 38, metadata.converged ? 52 : 38);
-  doc.text(metadata.converged ? 'Converged' : 'Not Converged', margin + 230, cursorY + 36);
-  doc.setTextColor(15, 23, 42);
-  doc.text(`${metadata.iterations} passes`, margin + 350, cursorY + 36);
-  doc.text(sanitizePdfText(metadata.weighting), margin + 440, cursorY + 36);
-
-  cursorY += 62;
-
-  // --- Model Diagram (Embedded with preserved aspect ratio) ---
-  if (diagramInfo) {
-    try {
-      const boxWidth = contentWidth - 24;
-      const aspect = diagramInfo.width / Math.max(diagramInfo.height, 1);
-      const maxImgHeight = 240;
-      let imgWidth = boxWidth;
-      let imgHeight = imgWidth / aspect;
-      if (imgHeight > maxImgHeight) {
-        imgHeight = maxImgHeight;
-        imgWidth = imgHeight * aspect;
-      }
-      const imgX = margin + 12 + (boxWidth - imgWidth) / 2;
-      const cardHeight = imgHeight + 36;
-
-      doc.setFillColor(255, 255, 255);
-      doc.setDrawColor(226, 232, 240);
-      doc.roundedRect(margin, cursorY, contentWidth, cardHeight, 4, 4, 'FD');
-
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(10.5);
-      doc.setTextColor(30, 41, 59);
-      doc.text('Structural and Measurement Model Diagram', margin + 12, cursorY + 16);
-
-      doc.addImage(diagramInfo.dataUrl, 'PNG', imgX, cursorY + 24, imgWidth, imgHeight, undefined, 'FAST');
-      cursorY += cardHeight + 20;
-    } catch (e) {
-      console.warn('Failed to embed diagram in PDF:', e);
+  // Reserve the contents pages, then populate each link with the actual destination.
+  const contents: Array<{ entry: typeof entries[number]; page: number; y: number; lines: string[] }> = [];
+  if (entries.length) {
+    doc.addPage();
+    y = 118;
+    for (const entry of entries) {
+      doc.setFont('times', 'normal').setFontSize(12);
+      const lines = wrap(entry.title, textWidth - 54);
+      const rowHeight = Math.max(21, 15 * lines.length + 6);
+      if (y + rowHeight > height - 65) { doc.addPage(); y = 118; }
+      contents.push({ entry, page: pageNumber(), y, lines });
+      y += rowHeight;
     }
   }
 
-  // --- Render Sections via AutoTable ---
-  sections.forEach((section, sIdx) => {
-    // If we're near the bottom of page, advance to new page
-    if (cursorY > pageHeight - 120) {
-      doc.addPage();
-      cursorY = margin + 10;
+  if (diagram) {
+    doc.addPage();
+    entries[0].page = pageNumber();
+    doc.setFont('times', 'bold').setFontSize(12);
+    color();
+    doc.text('Figure 1', margin, 78);
+    doc.setFont('times', 'italic');
+    doc.text('Model diagram', margin, 98);
+    const scale = Math.min(textWidth / diagram.width, (height - 170) / diagram.height);
+    const w = diagram.width * scale;
+    doc.addImage(diagram.dataUrl, 'PNG', (width - w) / 2, 120, w, diagram.height * scale, undefined, 'FAST');
+  }
+
+  let landscape: boolean | undefined;
+  y = 78;
+  sections.forEach((section, index) => {
+    const wide = section.headers.length > 10;
+    const orientation = wide ? 'landscape' : 'portrait';
+    if (landscape !== wide) {
+      doc.addPage('a4', orientation);
+      landscape = wide;
+      y = 78;
     }
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(12);
-    doc.setTextColor(30, 41, 59);
-    doc.text(sanitizePdfText(`${sIdx + 1}. ${section.title}`), margin, cursorY);
-    cursorY += 14;
-
-    if (section.subtitle) {
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(9);
-      doc.setTextColor(100, 116, 139);
-      doc.text(sanitizePdfText(section.subtitle), margin, cursorY);
-      cursorY += 12;
-    }
-
-    const sanitizedHeaders = section.headers.map(sanitizePdfText);
-    const sanitizedRows = section.rows.map(row => row.map(sanitizePdfText));
-
+    const tablePageHeight = doc.internal.pageSize.getHeight();
+    const tableWidth = doc.internal.pageSize.getWidth() - 2 * margin;
+    doc.setFont('times', 'italic').setFontSize(12);
+    const caption = wrap(section.title, tableWidth);
+    // Leave room for the caption, column headers, and at least a data row.
+    if (y + caption.length * 15 + 79 > tablePageHeight - 56) { doc.addPage('a4', orientation); y = 78; }
+    entries[index + Number(!!diagram)].page = pageNumber();
+    color();
+    doc.setFont('times', 'bold').setFontSize(12);
+    doc.text(`Table ${index + 1}`, margin, y);
+    doc.setFont('times', 'italic');
+    doc.text(caption, margin, y + 16);
+    const columnCount = section.headers.length;
+    const stubWidth = columnCount > 1 ? Math.min(145, tableWidth / 3) : tableWidth;
+    const dataWidth = Math.max(58, (tableWidth - stubWidth) / Math.max(1, columnCount - 1));
     autoTable(doc, {
-      startY: cursorY,
-      head: [sanitizedHeaders],
-      body: sanitizedRows,
-      margin: { left: margin, right: margin },
-      theme: 'grid',
-      styles: {
-        fontSize: 8.5,
-        cellPadding: 5,
-        textColor: [30, 41, 59],
-        lineColor: [226, 232, 240],
-        lineWidth: 0.5,
+      startY: y + 20 + caption.length * 15,
+      head: [section.headers.map(sanitizePdfText)],
+      body: section.rows.map(row => row.map(sanitizePdfText)),
+      margin: { left: margin, right: margin, top: 72, bottom: 54 },
+      theme: 'plain',
+      showHead: 'everyPage',
+      rowPageBreak: 'avoid',
+      horizontalPageBreak: stubWidth + dataWidth * (columnCount - 1) > tableWidth + 0.01,
+      horizontalPageBreakRepeat: /^(target|indicator)\b/i.test(section.headers[1] || '') ? [0, 1]
+        : section.headers.length > 1 ? 0 : undefined,
+      willDrawPage: () => {
+        if (pageNumber() === entries[index + Number(!!diagram)].page) return;
+        doc.setFont('times', 'italic').setFontSize(10);
+        color(true);
+        doc.text(`Table ${index + 1} (continued)`, margin, 61);
       },
-      headStyles: {
-        fillColor: [241, 245, 249],
-        textColor: [51, 65, 85],
-        fontStyle: 'bold',
-        lineWidth: 0.5,
-        lineColor: [203, 213, 225],
-      },
-      alternateRowStyles: {
-        fillColor: [248, 250, 252],
-      },
-      didDrawPage: () => {
-        const pageNum = (doc as any).internal.getNumberOfPages();
-        doc.setFontSize(8);
-        doc.setFont('helvetica', 'normal');
-        doc.setTextColor(148, 163, 184);
-
-        // Header
-        doc.text(sanitizePdfText(`StatSEM | PLS-SEM Report: ${metadata.modelName}`), margin, 24);
-        doc.text(sanitizePdfText(metadata.timestamp), pageWidth - margin, 24, { align: 'right' });
-
-        // Footer
-        doc.text(`Page ${pageNum}`, pageWidth / 2, pageHeight - 20, { align: 'center' });
+      styles: { font: 'times', fontSize: 9, textColor: [32, 28, 49], cellPadding: { top: 4, right: 6, bottom: 4, left: 6 }, overflow: 'linebreak' },
+      headStyles: { fontStyle: 'bold', halign: 'center', lineWidth: { top: 0.6, bottom: 0.5 }, lineColor: [82, 76, 94] },
+      didParseCell: ({ cell, section: kind, row, column }) => {
+        // Use identical widths for headings and body so horizontal page breaks
+        // account for repeated columns and cell text wraps within its own column.
+        cell.styles.cellWidth = column.index === 0 ? stubWidth : dataWidth;
+        if (kind !== 'body') return;
+        if (column.index > 0 || isDisplayedNumber(String(cell.raw))) cell.styles.halign = 'center';
+        if (row.index === section.rows.length - 1) {
+          cell.styles.lineWidth = { bottom: 0.6 };
+          cell.styles.lineColor = [82, 76, 94];
+        }
       },
     });
-
-    cursorY = (doc as any).lastAutoTable.finalY + 24;
+    y = (doc as typeof doc & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 24;
+    if (section.subtitle) {
+      doc.setFont('times', 'italic').setFontSize(9);
+      const note = wrap(`Note. ${section.subtitle}`, tableWidth);
+      if (y + note.length * 12 > tablePageHeight - 54) { doc.addPage('a4', orientation); y = 76; }
+      color(true);
+      doc.text(note, margin, y - 6);
+      y += note.length * 12 + 5;
+    }
   });
 
-  const pdfBlob = doc.output('blob');
-  const filename = `${metadata.modelName.replace(/[\\/:*?"<>|\s]+/g, '_')}_PLS_Report.pdf`;
-  await saveReportFile(pdfBlob, filename, 'PDF Document', 'pdf');
+  for (const page of new Set(contents.map(row => row.page))) {
+    doc.setPage(page);
+    doc.setFont('times', 'bold').setFontSize(24);
+    color();
+    doc.text('Contents', margin, 79);
+  }
+  for (const { entry, page, y: baseline, lines } of contents) {
+    doc.setPage(page);
+    doc.setFont('times', 'normal').setFontSize(12).setTextColor('#5339a5');
+    doc.text(lines, margin, baseline);
+    doc.text(String(entry.page), width - margin, baseline, { align: 'right' });
+    doc.link(margin, baseline - 12, textWidth, lines.length * 15 + 4, { pageNumber: entry.page });
+    doc.outline.add(null, sanitizePdfText(entry.title), { pageNumber: entry.page });
+  }
+  const total = doc.getNumberOfPages();
+  for (let page = 1; page <= total; page++) {
+    doc.setPage(page);
+    const pageWidth = doc.internal.pageSize.getWidth();
+    const pageHeight = doc.internal.pageSize.getHeight();
+    doc.setFont('helvetica', 'normal').setFontSize(9);
+    color(true);
+    if (page > 1) {
+      doc.addImage(reportLogo, 'PNG', margin, 24, 13, 13);
+      doc.text('StatSEM', margin + 19, 35);
+      doc.text(wrap(metadata.calculationName, pageWidth - 2 * margin - 85)[0] || '', pageWidth - margin, 35, { align: 'right' });
+      doc.setDrawColor('#dfdae8').setLineWidth(0.5).line(margin, 43, pageWidth - margin, 43);
+    }
+    doc.text(`Page ${page} of ${total}`, pageWidth - margin, pageHeight - 27, { align: 'right' });
+  }
+  return doc;
+}
+
+export async function exportPdfReport(config: ReportConfig): Promise<boolean> {
+  const doc = await buildPdfReport(config);
+  return saveReportFile(doc.output('blob'), resultFileName(config, 'pdf'), 'PDF document', 'pdf');
 }
 
 /**
  * ═══ EXPORT WORD (DOCX) REPORT ═══
  * Generates an editable Microsoft Word document (.docx) with formatted tables and diagram.
  */
-export async function exportDocxReport(config: ReportConfig): Promise<void> {
+export async function exportDocxReport(config: ReportConfig): Promise<boolean> {
   const { metadata, sections } = compileReportData(config);
-
-  let diagramBytes: Uint8Array | null = null;
-  let diagramAspect = 1.6;
-  if (config.includeDiagram !== false && config.svgElement) {
-    try {
-      const diagramInfo = await captureDiagramDataUrl(config.svgElement);
-      if (diagramInfo) {
-        diagramAspect = diagramInfo.width / Math.max(diagramInfo.height, 1);
-        const base64 = diagramInfo.dataUrl.split(',')[1];
-        const binary = atob(base64);
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) {
-          bytes[i] = binary.charCodeAt(i);
-        }
-        diagramBytes = bytes;
-      }
-    } catch (e) {
-      console.warn('Failed to extract diagram bytes for DOCX:', e);
-    }
-  }
+  const diagram = await reportDiagram(config);
+  const diagramBytes = diagram && Uint8Array.from(atob(diagram.dataUrl.split(',')[1]), char => char.charCodeAt(0));
+  const diagramScale = diagram ? Math.min(540 / diagram.width, 400 / diagram.height) : 1;
 
   const docChildren: any[] = [];
 
   // Title & Metadata
   docChildren.push(
     new Paragraph({
-      text: 'StatSEM • PLS-SEM Analysis Report',
+      text: `StatSEM · ${metadata.reportTitle}`,
       heading: HeadingLevel.TITLE,
       alignment: AlignmentType.LEFT,
       spacing: { after: 120 },
     }),
     new Paragraph({
       children: [
-        new TextRun({ text: `Model: `, bold: true }),
+        new TextRun({ text: `${config.subjectLabel || 'Model'}: `, bold: true }),
         new TextRun({ text: `${metadata.modelName}   ` }),
         new TextRun({ text: `Study: `, bold: true }),
         new TextRun({ text: `${metadata.studyName}   ` }),
@@ -956,10 +982,12 @@ export async function exportDocxReport(config: ReportConfig): Promise<void> {
       children: [
         new TextRun({ text: `Date Generated: `, bold: true }),
         new TextRun({ text: `${metadata.timestamp}   ` }),
-        new TextRun({ text: `Sample Size (N): `, bold: true }),
-        new TextRun({ text: `${metadata.nSamples}   ` }),
-        new TextRun({ text: `Algorithm: `, bold: true }),
-        new TextRun({ text: metadata.isConsistent ? 'Consistent PLS (PLSc)' : 'Standard PLS' }),
+        ...(metadata.nSamples ? [
+          new TextRun({ text: 'Sample Size (N): ', bold: true }),
+          new TextRun({ text: `${metadata.nSamples}   ` }),
+        ] : []),
+        new TextRun({ text: 'Calculation: ', bold: true }),
+        new TextRun({ text: metadata.calculationName }),
       ],
       spacing: { after: 200 },
     })
@@ -967,8 +995,8 @@ export async function exportDocxReport(config: ReportConfig): Promise<void> {
 
   // Embedded Diagram
   if (diagramBytes) {
-    const docxWidth = 580;
-    const docxHeight = Math.round(docxWidth / diagramAspect);
+    const docxWidth = Math.round(diagram!.width * diagramScale);
+    const docxHeight = Math.round(diagram!.height * diagramScale);
     docChildren.push(
       new Paragraph({
         text: 'Model Diagram',
@@ -978,12 +1006,10 @@ export async function exportDocxReport(config: ReportConfig): Promise<void> {
       new Paragraph({
         children: [
           new ImageRun({
+            type: 'png',
             data: diagramBytes,
-            transformation: {
-              width: docxWidth,
-              height: Math.min(docxHeight, 400),
-            },
-          } as any),
+            transformation: { width: docxWidth, height: docxHeight },
+          }),
         ],
         spacing: { after: 240 },
       })
@@ -1039,7 +1065,7 @@ export async function exportDocxReport(config: ReportConfig): Promise<void> {
                 children: [
                   new Paragraph({
                     children: [new TextRun({ text: c, bold: cIdx === 0 })],
-                    alignment: cIdx === 0 ? AlignmentType.LEFT : AlignmentType.CENTER,
+                    alignment: cIdx === 0 && !isDisplayedNumber(c) ? AlignmentType.LEFT : AlignmentType.CENTER,
                   }),
                 ],
                 shading: { fill: bg },
@@ -1070,140 +1096,80 @@ export async function exportDocxReport(config: ReportConfig): Promise<void> {
   });
 
   const blob = await Packer.toBlob(doc);
-  const filename = `${metadata.modelName.replace(/[\\/:*?"<>|\s]+/g, '_')}_PLS_Report.docx`;
-  await saveReportFile(blob, filename, 'Word Document', 'docx');
+  return saveReportFile(blob, resultFileName(config, 'docx'), 'Word document', 'docx');
 }
 
-/**
- * ═══ PRINTABLE / HTML REPORT PREVIEW ═══
- * Opens a print-formatted interactive window or triggers browser print-to-PDF.
- */
-export async function openPrintableReport(config: ReportConfig): Promise<void> {
-  const { metadata, sections } = compileReportData(config);
-  let diagramDataUrl: string | null = null;
-  if (config.includeDiagram !== false && config.svgElement) {
-    const diag = await captureDiagramDataUrl(config.svgElement);
-    if (diag) diagramDataUrl = diag.dataUrl;
+function reportFileStem(value: string) {
+  return value.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 128) || 'Results';
+}
+
+function resultFileName(config: ReportConfig, extension: string) {
+  return `${reportFileStem(config.modelName)}_${reportFileStem(config.reportTitle || 'Results report')}.${extension}`;
+}
+
+function csvCell(value: string | number) {
+  let text = String(value ?? '');
+  if (/^\s*[=+@-]/.test(text) && !/^\s*[-+]?\d+(?:[.,]\d+)?%?\s*$/.test(text)) text = `'${text}`;
+  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+}
+
+export function resultTablesCsv(sections: ReportSectionData[]): string {
+  if (sections.length === 1) {
+    return [sections[0].headers, ...sections[0].rows].map(row => row.map(csvCell).join(',')).join('\r\n');
   }
-
-  let html = `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>${metadata.modelName} - PLS-SEM Report</title>
-  <style>
-    @page { size: A4 portrait; margin: 18mm 16mm; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      color: #0f172a;
-      line-height: 1.5;
-      padding: 32px;
-      max-width: 900px;
-      margin: 0 auto;
-    }
-    .header-banner {
-      background: #1e293b;
-      color: #ffffff;
-      padding: 24px;
-      border-radius: 8px;
-      margin-bottom: 24px;
-    }
-    .header-banner h1 { margin: 0 0 6px; font-size: 22px; font-weight: 700; }
-    .header-banner p { margin: 0; font-size: 13px; color: #cbd5e1; }
-    .kpi-grid {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 12px;
-      background: #f8fafc;
-      border: 1px solid #e2e8f0;
-      border-radius: 8px;
-      padding: 16px;
-      margin-bottom: 28px;
-    }
-    .kpi-item span { display: block; font-size: 11px; font-weight: 600; color: #64748b; text-transform: uppercase; }
-    .kpi-item strong { display: block; font-size: 16px; color: #0f172a; margin-top: 4px; }
-    .diagram-container {
-      text-align: center;
-      border: 1px solid #e2e8f0;
-      border-radius: 8px;
-      padding: 16px;
-      margin-bottom: 32px;
-      background: #ffffff;
-    }
-    .diagram-container img { max-width: 100%; height: auto; border-radius: 4px; }
-    .section-title { font-size: 16px; font-weight: 700; margin: 28px 0 4px; color: #1e293b; }
-    .section-sub { font-size: 12px; color: #64748b; margin: 0 0 12px; }
-    table { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 24px; page-break-inside: avoid; }
-    th { background: #f1f5f9; color: #334155; font-weight: 600; text-align: center; padding: 8px 10px; border: 1px solid #cbd5e1; }
-    th:first-child { text-align: left; }
-    td { padding: 7px 10px; border: 1px solid #e2e8f0; text-align: center; font-variant-numeric: tabular-nums; }
-    td:first-child { text-align: left; font-weight: 500; }
-    tr:nth-child(even) { background: #f8fafc; }
-    .print-actions { position: fixed; top: 16px; right: 16px; display: flex; gap: 8px; }
-    .btn { background: #2563eb; color: #ffffff; padding: 8px 16px; border-radius: 6px; font-weight: 600; font-size: 13px; border: none; cursor: pointer; text-decoration: none; }
-    @media print {
-      body { padding: 0; }
-      .print-actions { display: none !important; }
-      .header-banner { border-radius: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    }
-  </style>
-</head>
-<body>
-  <div class="print-actions">
-    <button class="btn" onclick="window.print()">Print / Save as PDF</button>
-  </div>
-  <div class="header-banner">
-    <h1>StatSEM • PLS-SEM Analysis Report</h1>
-    <p>Model: ${escapeHtml(metadata.modelName)}  |  Study: ${escapeHtml(metadata.studyName)}  |  Dataset: ${escapeHtml(metadata.datasetName)}  |  ${metadata.timestamp}</p>
-  </div>
-  <div class="kpi-grid">
-    <div class="kpi-item"><span>Sample Size</span><strong>N = ${metadata.nSamples}</strong></div>
-    <div class="kpi-item"><span>Algorithm</span><strong>${metadata.isConsistent ? 'Consistent PLS' : 'Standard PLS'}</strong></div>
-    <div class="kpi-item"><span>Convergence</span><strong>${metadata.converged ? 'Converged' : 'Not Converged'}</strong></div>
-    <div class="kpi-item"><span>Weighting</span><strong>${metadata.weighting}</strong></div>
-  </div>`;
-
-  if (diagramDataUrl) {
-    html += `<div class="diagram-container">
-      <h3 style="margin: 0 0 12px; font-size: 14px; text-align: left; color: #334155;">Model Diagram</h3>
-      <img src="${diagramDataUrl}" alt="Model Diagram" />
-    </div>`;
-  }
-
-  sections.forEach((sec, idx) => {
-    html += `<div class="section-title">${idx + 1}. ${escapeHtml(sec.title)}</div>`;
-    if (sec.subtitle) {
-      html += `<div class="section-sub">${escapeHtml(sec.subtitle)}</div>`;
-    }
-    html += `<table><thead><tr>`;
-    sec.headers.forEach(h => {
-      html += `<th>${escapeHtml(h)}</th>`;
-    });
-    html += `</tr></thead><tbody>`;
-    sec.rows.forEach(r => {
-      html += `<tr>`;
-      r.forEach(c => {
-        html += `<td>${escapeHtml(c)}</td>`;
-      });
-      html += `</tr>`;
-    });
-    html += `</tbody></table>`;
+  const records = ['Table,Row,Column,Value'];
+  for (const table of sections) table.rows.forEach((row, index) => {
+    row.forEach((cell, column) => records.push([table.title, index + 1, table.headers[column], cell].map(csvCell).join(',')));
   });
-
-  html += `</body></html>`;
-
-  const printWindow = window.open('', '_blank');
-  if (printWindow) {
-    printWindow.document.open();
-    printWindow.document.write(html);
-    printWindow.document.close();
-  }
+  return records.join('\r\n');
 }
 
-function escapeHtml(str: string): string {
-  return String(str || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+export async function buildResultsWorkbook(config: ReportConfig) {
+  const { default: ExcelJS } = await import('exceljs');
+  const { metadata, sections } = compileReportData(config);
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'StatSEM';
+  workbook.title = metadata.modelName;
+  const index = sections.length > 1 ? workbook.addWorksheet('Index') : null;
+  const used = new Set(['index']);
+  index?.addRow(['Result table', 'Group', 'Rows']);
+  for (const [order, section] of sections.entries()) {
+    const base = section.title.replace(/[\\/?*:[\]]/g, '').replace(/^'+|'+$/g, '').trim() || `Table ${order + 1}`;
+    let name = base.slice(0, 31).replace(/'+$/g, '');
+    for (let i = 2; used.has(name.toLowerCase()) || name.toLowerCase() === 'history'; i++) {
+      const suffix = ` ${i}`;
+      name = base.slice(0, 31 - suffix.length) + suffix;
+    }
+    used.add(name.toLowerCase());
+    const sheet = workbook.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 1 }] });
+    sheet.addRow(section.headers);
+    section.rows.forEach(row => sheet.addRow(row));
+    if (section.headers.length) sheet.autoFilter = { from: 'A1', to: { row: 1, column: section.headers.length } };
+    index?.addRow([{ text: section.title, hyperlink: `#'${name.replaceAll("'", "''")}'!A1` }, section.group || 'Results', section.rows.length]);
+  }
+  workbook.eachSheet(sheet => {
+    sheet.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    sheet.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF38305A' } };
+    sheet.columns.forEach(column => {
+      let width = 12;
+      column.eachCell?.({ includeEmpty: false }, cell => { width = Math.max(width, Math.min(55, cell.text.length + 3)); });
+      column.width = width;
+    });
+  });
+  return workbook;
+}
+
+export async function exportResultFile(config: ReportConfig, format: 'csv' | 'excel' | 'html'): Promise<boolean> {
+  const { metadata, sections } = compileReportData(config);
+  if (format === 'csv') return saveReportFile(new Blob(['\ufeff', resultTablesCsv(sections)], { type: 'text/csv;charset=utf-8' }),
+    resultFileName(config, 'csv'), 'CSV document', 'csv');
+  if (format === 'excel') {
+    const workbook = await buildResultsWorkbook(config);
+    const bytes = await workbook.xlsx.writeBuffer();
+    return saveReportFile(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+      resultFileName(config, 'xlsx'), 'Excel workbook', 'xlsx');
+  }
+  const diagram = await reportDiagram(config);
+  const html = createHtmlReport({ metadata, sections, logo: reportLogo, diagram: diagram?.dataUrl });
+  return saveReportFile(new Blob([html], { type: 'text/html;charset=utf-8' }), resultFileName(config, 'html'), 'HTML report', 'html');
 }

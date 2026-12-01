@@ -45,7 +45,7 @@ export interface PlsSettings {
   weightingScheme: 'path' | 'centroid' | 'factor';
   maxIterations: number;
   stopCriterionExponent: number;
-  missingValues: 'mean' | 'casewise' | 'pairwise';
+  missingValues: 'mean' | 'casewise' | 'pairwise' | 'none';
   consistent?: boolean;
 }
 

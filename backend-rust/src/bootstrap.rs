@@ -10,6 +10,14 @@ use std::sync::{
 };
 
 type Parameters = Vec<(String, f64)>;
+fn is_nonconverged(result: &Value) -> bool {
+    result.get("converged").and_then(Value::as_bool) == Some(false)
+        || result.pointer("/results_pls_original/converged").and_then(Value::as_bool) == Some(false)
+}
+fn extract_converged(result: &Value, spec: &Value, mode: &str) -> Result<Parameters, String> {
+    if is_nonconverged(result) { return Err("PLS estimation did not converge".into()); }
+    extract(result, spec, mode)
+}
 fn studentized_interval(original: f64, se: f64, pivots: &mut [f64], low: f64) -> [f64; 2] {
     pivots.sort_by(f64::total_cmp);
     [original - inference::percentile(pivots, 1.0 - low) * se, original - inference::percentile(pivots, low) * se]
@@ -39,8 +47,7 @@ pub fn extract(result: &Value, spec: &Value, mode: &str) -> Result<Parameters, S
             &mut params,
             format!("path:{from}->{to}"),
             result["structural"]["path_coefficients"][to][from]
-                .as_f64()
-                .unwrap_or(0.0),
+                .as_f64().ok_or_else(|| format!("Missing path estimate: {from} -> {to}"))?,
         );
     }
     for to in &ids {
@@ -241,6 +248,7 @@ pub struct Options {
     pub sign_alignment: Option<bool>,
     pub alpha: Option<f64>,
     pub model_settings: Value,
+    pub include_raw_samples: bool,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -263,6 +271,7 @@ impl Default for Options {
             sign_alignment: None,
             alpha: None,
             model_settings: Value::Null,
+            include_raw_samples: true,
         }
     }
 }
@@ -328,7 +337,8 @@ pub fn run_with_control(
         spec.clone(),
         settings.clone(),
     )?;
-    let original = extract(&base, &spec, &options.mode)?;
+    let original = extract_converged(&base, &spec, &options.mode)
+        .map_err(|e| format!("Original bootstrap model failed: {e}"))?;
     let parsed = model::parse(&spec)?;
     let mut used = Vec::new();
     for b in &parsed.blocks {
@@ -344,6 +354,9 @@ pub fn run_with_control(
     }
     if used.iter().enumerate().any(|(i, c)| used[..i].contains(c)) {
         return Err("Duplicate bootstrap dataset columns require compatibility handling".into());
+    }
+    if let Some(column) = settings["weight_column"].as_str() {
+        if !used.iter().any(|c| c == column) { used.push(column.to_string()); }
     }
     let positions: Vec<usize> = used
         .iter()
@@ -376,6 +389,7 @@ pub fn run_with_control(
     let samples: Mutex<Vec<Option<(Vec<f64>, Option<Vec<f64>>)>>>
         = Mutex::new(vec![None; options.n_boot]);
     let completed = AtomicUsize::new(0);
+    let nonconverged = AtomicUsize::new(0);
     let workers = options
         .n_workers
         .unwrap_or_else(|| {
@@ -410,7 +424,10 @@ pub fn run_with_control(
                         spec.clone(),
                         settings.clone(),
                     )
-                    .and_then(|result| extract(&result, &spec, &options.mode))
+                    .and_then(|result| {
+                        if is_nonconverged(&result) { nonconverged.fetch_add(1, Ordering::Relaxed); }
+                        extract_converged(&result, &spec, &options.mode)
+                    })
                     .ok()
                     .map(|mut params| {
                         align(&mut params, &original, &parsed, &options.sign_change);
@@ -419,7 +436,7 @@ pub fn run_with_control(
                             for _ in 0..options.studentized_resamples {
                                 if cancel.load(Ordering::Relaxed) { break; }
                                 let nested: Vec<_> = (0..n).map(|_| resampled[random.bounded(n as u64).unwrap() as usize].clone()).collect();
-                                if let Ok(mut estimate) = pipeline::run_bootstrap_replicate(used.clone(), nested, spec.clone(), settings.clone()).and_then(|r| extract(&r, &spec, &options.mode)) {
+                                if let Ok(mut estimate) = pipeline::run_bootstrap_replicate(used.clone(), nested, spec.clone(), settings.clone()).and_then(|r| extract_converged(&r, &spec, &options.mode)) {
                                     align(&mut estimate, &params, &parsed, &options.sign_change);
                                     inner.push(estimate);
                                 }
@@ -434,7 +451,10 @@ pub fn run_with_control(
                             Some(ses)
                         } else { None };
                         (encode(params), standard_errors.map(&encode))
-                    });
+                    })
+                    // A sample missing any requested parameter cannot be paired safely
+                    // with the other samples in downstream MGA or inference.
+                    .filter(|(params, _)| params.iter().all(|value| value.is_finite()));
 
                     local_batch.push((i, sample));
                     if local_batch.len() >= 32 {
@@ -475,16 +495,10 @@ pub fn run_with_control(
     // Build all parameter distributions in one pass. Repeated linear searches
     // made finalization quadratic in parameter count and cloned every key.
     let mut distributions: Vec<Vec<f64>> = (0..names.len()).map(|_| Vec::with_capacity(sample_pairs.len())).collect();
-    let mut matrix = Vec::with_capacity(sample_pairs.len());
     for (sample, _) in &sample_pairs {
-        let mut row = vec![0.0; names.len()];
-        for (index, value) in sample.iter().enumerate() {
-            if !value.is_nan() {
-                row[index] = *value;
-                distributions[index].push(*value);
-            }
+        for (distribution, value) in distributions.iter_mut().zip(sample) {
+            distribution.push(*value);
         }
-        matrix.push(row);
     }
     let mut jack = Vec::<Parameters>::new();
     if options.ci_method == "bca" {
@@ -499,7 +513,7 @@ pub fn run_with_control(
                 .map(|(_, r)| r.clone())
                 .collect();
             let mut result = pipeline::run_bootstrap_replicate(used.clone(), subset, spec.clone(), settings.clone())
-                .and_then(|r| extract(&r, &spec, &options.mode))
+                .and_then(|r| extract_converged(&r, &spec, &options.mode))
                 .map_err(|_| "A jackknife model failed; BCa intervals could not be calculated")?;
             align(&mut result, &original, &parsed, &options.sign_change);
             jack.push(result);
@@ -510,10 +524,12 @@ pub fn run_with_control(
     for (index, (key, original_value)) in original.iter().enumerate() {
         let original_value = *original_value;
         let distribution = &distributions[index];
-        samples_dict.insert(key.clone(), json!(distribution));
+        if options.include_raw_samples {
+            samples_dict.insert(key.clone(), json!(distribution));
+        }
         if distribution.len() < 2 { return Err(format!("Fewer than two bootstrap estimates are available for {key}")); }
         let se = stats::std(&distribution, None, 1);
-        let t = if se > 1e-9 { original_value / se } else { 0.0 };
+        let t = if se > 1e-9 { Some(original_value / se) } else { None };
         let df = if key.starts_with("path:") {
             let predictors = base["structural"]["path_coefficients"]
                 .as_object()
@@ -531,13 +547,15 @@ pub fn run_with_control(
         } else {
             n.saturating_sub(1).max(1)
         };
-        let statistic = if options.tails == "one" { if options.direction == "negative" { -t } else { t } } else { t.abs() };
-        let upper_tail = if options.test_distribution == "t" {
-            inference::student_t_cdf(-statistic, df as f64)
-        } else {
-            inference::normal_cdf(-statistic)
-        };
-        let p = upper_tail * if options.tails == "one" { 1.0 } else { 2.0 };
+        let p = t.map(|t| {
+            let statistic = if options.tails == "one" { if options.direction == "negative" { -t } else { t } } else { t.abs() };
+            let upper_tail = if options.test_distribution == "t" {
+                inference::student_t_cdf(-statistic, df as f64)
+            } else {
+                inference::normal_cdf(-statistic)
+            };
+            upper_tail * if options.tails == "one" { 1.0 } else { 2.0 }
+        });
         let jackknife: Vec<_> = jack
             .iter()
             .filter_map(|sample| sample.iter().find(|(k, _)| k == key).map(|(_, v)| *v))
@@ -572,16 +590,18 @@ pub fn run_with_control(
         let chosen = intervals
             .get(&options.ci_method)
             .unwrap_or(&intervals["percentile"]);
-        let significance = if p < 0.001 {
+        let significance = if p.is_none() {
+            "undefined"
+        } else if p.unwrap() < 0.001 {
             "***"
-        } else if p < 0.01 {
+        } else if p.unwrap() < 0.01 {
             "**"
-        } else if p < options.significance_level {
+        } else if p.unwrap() < options.significance_level {
             "*"
         } else {
             "ns"
         };
-        parameters.insert(key.clone(),json!({"original":original_value,"mean":stats::mean(&distribution,None),"se":se,"standard_error":se,
+        parameters.insert(key.clone(),json!({"original":original_value,"n_samples":distribution.len(),"mean":stats::mean(&distribution,None),"se":se,"standard_error":se,"inference_warning":if t.is_none() { Some("Bootstrap standard error is too small for a reliable test statistic") } else { None },
             "t_stat":t,"t_statistic":t,"p_value":p,"ci_low":chosen[0],"ci_lower":chosen[0],"ci_high":chosen[1],"ci_upper":chosen[1],
             "confidence_intervals":intervals,"significance":significance,"df":df}));
     }
@@ -652,12 +672,21 @@ pub fn run_with_control(
             item
         })
         .collect();
-    Ok(
-        json!({"n_boot":options.n_boot,"actual_samples":sample_pairs.len(),"settings":{"mode":options.mode,"sign_change":options.sign_change,
+    let mut warnings = Vec::new();
+    if sample_pairs.len() < options.n_boot { warnings.push(format!("{} of {} bootstrap samples failed or did not converge; inference uses the remaining samples.", options.n_boot-sample_pairs.len(), options.n_boot)); }
+    let undefined = parameters.values().filter(|item| item["inference_warning"].is_string()).count();
+    if undefined > 0 { warnings.push(format!("Test statistics and p-values are unavailable for {undefined} parameter(s) with effectively zero bootstrap standard error.")); }
+    let mut result =
+        json!({"n_boot":options.n_boot,"actual_samples":sample_pairs.len(),"failed_samples":options.n_boot-sample_pairs.len(),"nonconverged_samples":nonconverged.load(Ordering::Relaxed),"warnings":warnings,"settings":{"mode":options.mode,"sign_change":options.sign_change,
         "test_distribution":options.test_distribution,"significance_level":options.significance_level,"tails":options.tails,"direction":options.direction,"ci_method":options.ci_method,"studentized_resamples":options.studentized_resamples,"seed":options.seed,"consistent":options.consistent},
         "parameters":parameters,"parameter_summary":parameters,"paths":paths,"loadings":loadings,"weights":weights,"indirect_effects":indirect,
-        "samples_matrix":matrix,"samples_dict":samples_dict,"parameter_names":names}),
-    )
+        "parameter_names":names});
+    if options.include_raw_samples {
+        let matrix: Vec<_> = sample_pairs.into_iter().map(|(estimate, _)| estimate).collect();
+        result["samples_matrix"] = json!(matrix);
+        result["samples_dict"] = Value::Object(samples_dict);
+    }
+    Ok(result)
 }
 
 fn align(params: &mut Parameters, original: &Parameters, parsed: &model::ParsedModel, mode: &str) {
@@ -708,6 +737,16 @@ fn align(params: &mut Parameters, original: &Parameters, parsed: &model::ParsedM
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nonconverged_and_missing_path_estimates_are_rejected() {
+        let spec = json!({"constructs":[{"id":"X","indicators":["x"]},{"id":"Y","indicators":["y"]}],"paths":[{"from":"X","to":"Y"}]});
+        let nonconverged = json!({"converged":false});
+        assert!(extract_converged(&nonconverged, &spec, "basic").unwrap_err().contains("did not converge"));
+        let consistent = json!({"results_pls_original":{"converged":false}});
+        assert!(extract_converged(&consistent, &spec, "basic").unwrap_err().contains("did not converge"));
+        let missing = json!({"converged":true,"structural":{"path_coefficients":{}}});
+        assert!(extract_converged(&missing, &spec, "basic").unwrap_err().contains("Missing path estimate"));
+    }
     #[test]
     fn studentized_pivot_interval_matches_hand_calculation() {
         let interval = studentized_interval(2.0, 0.5, &mut [2.0, -2.0, 1.0, 0.0, -1.0], 0.1);
@@ -765,6 +804,72 @@ mod tests {
         }
     }
     #[test]
+    #[ignore = "Run in release mode to compare moderated bootstrap replicate timings"]
+    fn benchmark_moderated_bootstrap_replicates() {
+        use std::time::Instant;
+
+        let variables = ["X", "M", "W", "Y"];
+        let indicators = |id: &str| (1..=3).map(|j| format!("{id}{j}")).collect::<Vec<_>>();
+        let columns = variables.iter().flat_map(|id| indicators(id)).collect::<Vec<_>>();
+        let constructs = variables.iter().map(|id| json!({
+            "id": id, "type": "reflective", "indicators": indicators(id),
+        })).collect::<Vec<_>>();
+        let rows = (0..400).map(|i| {
+            let i = i as f64;
+            let x = (i * 0.13).sin() + (i * 0.07).cos();
+            let m = (i * 0.19).sin() + (i * 0.11).cos();
+            let w = (i * 0.27).sin() + (i * 0.21).cos();
+            let y = 0.5 * x + 0.2 * m + 0.15 * w + 0.3 * x * m - 0.2 * x * w
+                + 0.3 * (i * 0.47).sin();
+            [x, m, w, y].iter().enumerate().flat_map(|(k, value)| {
+                (0..3).map(move |j| json!(value + 0.22 * (i * (0.31 + (k * 3 + j) as f64 * 0.07)).sin()))
+            }).collect::<Vec<_>>()
+        }).collect::<Vec<_>>();
+        let settings = json!({"max_iter":300,"missing_treatment":"mean","sign_convention":"none"});
+        let seeds = rng::seed_sequence(&rng::integer_entropy(42), 100);
+        let samples = seeds.iter().map(|seed| {
+            let mut random = rng::Pcg64::new(&[*seed]);
+            (0..rows.len()).map(|_| rows[random.bounded(rows.len() as u64).unwrap() as usize].clone())
+                .collect::<Vec<_>>()
+        }).collect::<Vec<_>>();
+
+        for (method, moderators) in [("two_stage", 1), ("two_stage", 2), ("product_indicator", 2), ("orthogonalizing", 2)] {
+            let moderation = [("mod", "M"), ("second", "W")].into_iter().take(moderators)
+                .map(|(id, variable)| json!({"id":id,"source":"X","moderator":variable,"target":"Y","method":method}))
+                .collect::<Vec<_>>();
+            let spec = json!({"constructs":constructs,"paths":[{"from":"X","to":"Y"},{"from":"M","to":"Y"},{"from":"W","to":"Y"}],"moderating_effects":moderation});
+            let measure = |fast| {
+                let start = Instant::now();
+                let results = samples.iter().map(|sample| {
+                    let estimate = if fast { pipeline::run_bootstrap_replicate } else { pipeline::run_without_fit };
+                    let result = estimate(columns.clone(), sample.clone(), spec.clone(), settings.clone()).unwrap();
+                    if fast { assert!(result.get("_expanded_df").is_none()); }
+                    extract_converged(&result, &spec, "complete").unwrap()
+                }).collect::<Vec<_>>();
+                (start.elapsed(), results)
+            };
+            let mut full_times = Vec::new();
+            let mut fast_times = Vec::new();
+            for iteration in 0..3 {
+                let ((full, baseline), (fast, optimized)) = if iteration % 2 == 0 {
+                    (measure(false), measure(true))
+                } else {
+                    let optimized = measure(true);
+                    (measure(false), optimized)
+                };
+                assert_eq!(baseline, optimized, "{method}, {moderators} moderators");
+                full_times.push(full);
+                fast_times.push(fast);
+            }
+            full_times.sort_unstable();
+            fast_times.sort_unstable();
+            let full = full_times[1].as_secs_f64();
+            let fast = fast_times[1].as_secs_f64();
+            eprintln!("{method}, {moderators} moderator(s): {full:.3}s full, {fast:.3}s optimized, {:.2}x", full / fast);
+        }
+    }
+
+    #[test]
     fn moderated_bootstrap_is_reproducible_across_worker_counts() {
         let columns:Vec<String>=["x","m","y"].iter().map(|v|v.to_string()).collect();
         let rows:Vec<Vec<Value>>=(0..30).map(|i| {
@@ -786,8 +891,16 @@ mod tests {
             ..Options::default()
         };
         let serial = run(columns.clone(), rows.clone(), spec.clone(), options(1)).unwrap();
-        let parallel = run(columns, rows, spec, options(3)).unwrap();
+        let parallel = run(columns.clone(), rows.clone(), spec.clone(), options(3)).unwrap();
         assert_eq!(serial, parallel);
+        let summaries = run(columns, rows, spec, Options {
+            include_raw_samples: false,
+            ..options(3)
+        }).unwrap();
+        let mut expected = serial;
+        expected.as_object_mut().unwrap().remove("samples_dict");
+        expected.as_object_mut().unwrap().remove("samples_matrix");
+        assert_eq!(expected, summaries);
     }
     #[test]
     fn bootstrap_honors_model_settings_and_missing_data_policy() {
@@ -802,6 +915,28 @@ mod tests {
         assert!(err.contains("Missing values"));
         let mean = run(columns, rows, spec, Options { n_boot: 12, n_workers: Some(1), model_settings: json!({"missing_treatment":"mean"}), ..Options::default() }).unwrap();
         assert!(mean["parameters"]["path:X->Y"]["se"].is_number());
+    }
+    #[test]
+    fn bootstrap_preserves_the_observation_weight_column() {
+        let (mut columns, mut rows, spec) = fixture();
+        columns.push("weight".into());
+        for (i, row) in rows.iter_mut().enumerate() { row.push(json!(1 + i % 4)); }
+        let settings = json!({"weight_column":"weight", "sign_convention":"none"});
+        let base = pipeline::run_without_fit(columns.clone(), rows.clone(), spec.clone(), settings.clone()).unwrap();
+        let result = run(columns, rows, spec, Options { n_boot: 20, n_workers: Some(1), model_settings: settings, ..Options::default() }).unwrap();
+        assert_eq!(result["parameters"]["path:X->Y"]["original"], base["structural"]["path_coefficients"]["Y"]["X"]);
+        assert_eq!(result["actual_samples"], 20);
+    }
+    #[test]
+    fn zero_bootstrap_standard_error_does_not_produce_a_p_value() {
+        let (columns, mut rows, spec) = fixture();
+        for row in &mut rows { row[1] = row[0].clone(); }
+        let result = run(columns, rows, spec, Options { n_boot: 20, n_workers: Some(1), ..Options::default() }).unwrap();
+        let path = &result["parameters"]["path:X->Y"];
+        assert!(path["se"].as_f64().unwrap() < 1e-9);
+        assert!(path["t_statistic"].is_null());
+        assert!(path["p_value"].is_null());
+        assert_eq!(path["significance"], "undefined");
     }
     #[test]
     fn studentized_intervals_are_reproducible_and_one_sided_tests_are_directional() {

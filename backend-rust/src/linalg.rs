@@ -1,7 +1,7 @@
 //! Narrow LAPACK boundary. macOS uses the same system Accelerate provider as
-//! the captured NumPy build. Other platform providers remain a migration gate.
+//! the captured NumPy build. Other platforms use the portable Rust provider.
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "portable-linalg")))]
 #[link(name = "Accelerate", kind = "framework")]
 extern "C" {
     #[link_name = "cblas_dgemv$NEWLAPACK"]
@@ -139,13 +139,14 @@ fn validate_matrix(rows: &[Vec<f64>], square: bool) -> Result<(i32, i32), String
         i32::try_from(columns).map_err(|_| "Matrix too large")?,
     ))
 }
+#[cfg(all(target_os = "macos", not(feature = "portable-linalg")))]
 fn column_major(rows: &[Vec<f64>]) -> Vec<f64> {
     (0..rows[0].len())
         .flat_map(|j| rows.iter().map(move |r| r[j]))
         .collect()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "portable-linalg")))]
 pub fn matvec(columns: &[Vec<f64>], coefficients: &[f64]) -> Result<Vec<f64>, String> {
     let (n, m) = validate_matrix(columns, false)?;
     if coefficients.len() != n as usize || coefficients.iter().any(|v| !v.is_finite()) {
@@ -173,12 +174,8 @@ pub fn matvec(columns: &[Vec<f64>], coefficients: &[f64]) -> Result<Vec<f64>, St
     }
     Ok(result)
 }
-#[cfg(not(target_os = "macos"))]
-pub fn matvec(_columns: &[Vec<f64>], _coefficients: &[f64]) -> Result<Vec<f64>, String> {
-    Err("Native matrix-vector provider has not been verified on this platform".into())
-}
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "portable-linalg")))]
 pub fn pivoted_qr(rows: &[Vec<f64>]) -> Result<Vec<usize>, String> {
     let (m, n) = validate_matrix(rows, false)?;
     let mut a = column_major(rows);
@@ -225,13 +222,9 @@ pub fn pivoted_qr(rows: &[Vec<f64>]) -> Result<Vec<usize>, String> {
     }
     Ok(pivots.into_iter().map(|p| p as usize - 1).collect())
 }
-#[cfg(not(target_os = "macos"))]
-pub fn pivoted_qr(_rows: &[Vec<f64>]) -> Result<Vec<usize>, String> {
-    Err("Native pivoted-QR provider has not been verified on this platform".into())
-}
 
 /// NumPy's real X @ X.T uses the symmetric rank-k BLAS path, not scalar dots.
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "portable-linalg")))]
 pub fn symmetric_product(
     rows: &[Vec<f64>],
     transpose_storage: bool,
@@ -277,15 +270,8 @@ pub fn symmetric_product(
         })
         .collect())
 }
-#[cfg(not(target_os = "macos"))]
-pub fn symmetric_product(
-    _rows: &[Vec<f64>],
-    _transpose_storage: bool,
-) -> Result<Vec<Vec<f64>>, String> {
-    Err("Native symmetric-product provider has not been verified on this platform".into())
-}
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "portable-linalg")))]
 pub fn pseudoinverse(rows: &[Vec<f64>], rcond: f64) -> Result<Vec<Vec<f64>>, String> {
     let (m, n) = validate_matrix(rows, false)?;
     let k = m.min(n);
@@ -356,6 +342,7 @@ pub fn pseudoinverse(rows: &[Vec<f64>], rcond: f64) -> Result<Vec<Vec<f64>>, Str
     }
     Ok(result)
 }
+#[cfg(all(target_os = "macos", not(feature = "portable-linalg")))]
 fn workspace_size(query: f64, info: i32) -> Result<i32, String> {
     if info != 0 || !query.is_finite() || query < 1.0 || query > i32::MAX as f64 {
         return Err(format!("Invalid LAPACK workspace: {info}"));
@@ -363,7 +350,7 @@ fn workspace_size(query: f64, info: i32) -> Result<i32, String> {
     Ok(query.ceil() as i32)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "portable-linalg")))]
 pub fn symmetric_eigen(rows: &[Vec<f64>]) -> Result<(Vec<f64>, Vec<Vec<f64>>), String> {
     let (n, _) = validate_matrix(rows, true)?;
     let mut a = column_major(rows);
@@ -419,7 +406,7 @@ pub fn symmetric_eigen(rows: &[Vec<f64>]) -> Result<(Vec<f64>, Vec<Vec<f64>>), S
     Ok((values, vectors))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "portable-linalg")))]
 pub fn eigenvalues_real(rows: &[Vec<f64>]) -> Result<Vec<f64>, String> {
     let (n, _) = validate_matrix(rows, true)?;
     let mut a = column_major(rows);
@@ -476,18 +463,6 @@ pub fn eigenvalues_real(rows: &[Vec<f64>]) -> Result<Vec<f64>, String> {
     Ok(real)
 }
 
-#[cfg(not(target_os = "macos"))]
-pub fn pseudoinverse(_: &[Vec<f64>], _: f64) -> Result<Vec<Vec<f64>>, String> {
-    Err("Numerical provider not verified for this platform".into())
-}
-#[cfg(not(target_os = "macos"))]
-pub fn symmetric_eigen(_: &[Vec<f64>]) -> Result<(Vec<f64>, Vec<Vec<f64>>), String> {
-    Err("Numerical provider not verified for this platform".into())
-}
-#[cfg(not(target_os = "macos"))]
-pub fn eigenvalues_real(_: &[Vec<f64>]) -> Result<Vec<f64>, String> {
-    Err("Numerical provider not verified for this platform".into())
-}
 
 pub struct LeastSquares {
     pub coefficients: Vec<f64>,
@@ -496,7 +471,7 @@ pub struct LeastSquares {
 }
 
 /// NumPy lstsq(rcond=None): epsilon * max(M,N) rank threshold; never normal equations.
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "portable-linalg")))]
 pub fn least_squares(
     columns: &[Vec<f64>],
     target: &[f64],
@@ -595,12 +570,8 @@ pub fn least_squares(
     })
 }
 
-#[cfg(not(target_os = "macos"))]
-pub fn least_squares(_: &[Vec<f64>], _: &[f64], _: Option<&[f64]>) -> Result<LeastSquares, String> {
-    Err("LAPACK provider for this target has not passed migration parity".into())
-}
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "portable-linalg")))]
 pub fn solve(rows: &[Vec<f64>], rhs: &[f64]) -> Result<Vec<f64>, String> {
     let (n, _) = validate_matrix(rows, true)?;
     if rhs.len() != rows.len() || rhs.iter().any(|v| !v.is_finite()) {
@@ -629,12 +600,8 @@ pub fn solve(rows: &[Vec<f64>], rhs: &[f64]) -> Result<Vec<f64>, String> {
     }
     Ok(b)
 }
-#[cfg(not(target_os = "macos"))]
-pub fn solve(_: &[Vec<f64>], _: &[f64]) -> Result<Vec<f64>, String> {
-    Err("LAPACK provider for this target has not passed migration parity".into())
-}
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "portable-linalg")))]
 pub fn inverse(rows: &[Vec<f64>]) -> Result<Vec<Vec<f64>>, String> {
     let size = rows.len();
     if size == 0 || rows.iter().any(|r| r.len() != size) {
@@ -675,7 +642,9 @@ pub fn inverse(rows: &[Vec<f64>]) -> Result<Vec<Vec<f64>>, String> {
         .collect())
 }
 
-#[cfg(not(target_os = "macos"))]
-pub fn inverse(_: &[Vec<f64>]) -> Result<Vec<Vec<f64>>, String> {
-    Err("LAPACK provider for this target has not passed migration parity".into())
-}
+
+#[cfg(any(not(target_os = "macos"), feature = "portable-linalg"))]
+#[path = "linalg_portable.rs"]
+mod portable;
+#[cfg(any(not(target_os = "macos"), feature = "portable-linalg"))]
+pub use portable::{eigenvalues_real, inverse, least_squares, matvec, pivoted_qr, pseudoinverse, solve, symmetric_eigen, symmetric_product};

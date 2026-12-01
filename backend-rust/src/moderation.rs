@@ -323,6 +323,7 @@ pub(crate) fn product_expanded(
     settings: &Value,
     mods: &[Value],
     fit: bool,
+    retain_intermediates: bool,
 ) -> Result<Value, String> {
     let mut columns = columns.to_vec();
     let mut rows = rows.to_vec();
@@ -406,20 +407,11 @@ pub(crate) fn product_expanded(
         );
         add_path(&mut spec, term, m["target"].as_str().unwrap());
     }
+    let expanded_data = retain_intermediates.then(|| json!({"columns":columns,"rows":rows}));
     let mut result = if fit {
-        pipeline::run(
-            columns.clone(),
-            rows.clone(),
-            spec.clone(),
-            settings.clone(),
-        )?
+        pipeline::run(columns, rows, spec.clone(), settings.clone())?
     } else {
-        pipeline::run_without_fit(
-            columns.clone(),
-            rows.clone(),
-            spec.clone(),
-            settings.clone(),
-        )?
+        pipeline::run_without_fit(columns, rows, spec.clone(), settings.clone())?
     };
     if result.get("construct_scores").is_none() {
         result["construct_scores"] = result["results_pls_original"]
@@ -428,7 +420,9 @@ pub(crate) fn product_expanded(
             .unwrap_or(json!({}));
     }
     result["_expanded_spec"] = spec;
-    result["_expanded_df"] = json!({"columns":columns,"rows":rows});
+    if let Some(data) = expanded_data {
+        result["_expanded_df"] = data;
+    }
     Ok(result)
 }
 

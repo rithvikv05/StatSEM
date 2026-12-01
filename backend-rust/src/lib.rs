@@ -3,6 +3,8 @@
 pub mod analysis;
 pub mod blindfolding;
 pub mod bootstrap;
+pub mod cbsem;
+pub mod structural_models;
 pub mod contrast;
 pub mod copula;
 pub mod cta;
@@ -12,11 +14,13 @@ pub mod derived;
 pub mod effects;
 pub mod ex_post;
 pub mod fit;
+pub mod fimix;
 pub mod grouping;
 pub mod hcm;
 pub mod imputation;
 pub mod inference;
-pub mod linalg;
+pub mod external_url;
+mod linalg;
 pub mod matrix;
 pub mod mga;
 pub mod micom;
@@ -25,9 +29,12 @@ pub mod moderation;
 pub mod nca;
 pub mod nonlinear;
 pub mod otg;
+pub mod ordinal;
+pub mod ordinal_pls;
 pub mod pca;
 pub mod pipeline;
 pub mod pls;
+pub mod pos;
 pub mod power;
 pub mod predict;
 pub mod project_store;
@@ -160,6 +167,8 @@ pub enum Request {
         rows: Vec<Vec<Value>>,
         spec: Value,
         #[serde(default)]
+        settings: Value,
+        #[serde(default)]
         options: cta::Options,
     },
     Configural {
@@ -244,6 +253,42 @@ pub enum Request {
         settings: Value,
         #[serde(default)]
         options: predict::Options,
+    },
+    OrdinalPls {
+        columns: Vec<String>,
+        rows: Vec<Vec<Value>>,
+        spec: Value,
+        #[serde(default)]
+        settings: Value,
+        ordinal_columns: Vec<String>,
+    },
+    OrdinalBootstrap {
+        columns: Vec<String>,
+        rows: Vec<Vec<Value>>,
+        spec: Value,
+        #[serde(default)]
+        settings: Value,
+        ordinal_columns: Vec<String>,
+        #[serde(default)]
+        options: ordinal_pls::BootstrapOptions,
+    },
+    ExperimentalPos {
+        columns: Vec<String>,
+        rows: Vec<Vec<Value>>,
+        spec: Value,
+        #[serde(default)]
+        settings: Value,
+        #[serde(default)]
+        options: pos::ModelOptions,
+    },
+    ExperimentalFimix {
+        columns: Vec<String>,
+        rows: Vec<Vec<Value>>,
+        spec: Value,
+        #[serde(default)]
+        settings: Value,
+        #[serde(default)]
+        options: fimix::ModelOptions,
     },
     Permutation {
         entropy: Vec<u32>,
@@ -495,12 +540,14 @@ pub fn evaluate(request: Request) -> Result<Value, String> {
             columns,
             rows,
             spec,
+            settings,
             options,
-        } => cta::run(
+        } => cta::run_with_settings(
             columns,
             rows,
             spec,
             options,
+            &settings,
             &std::sync::atomic::AtomicBool::new(false),
             &|_| {},
         ),
@@ -586,6 +633,10 @@ pub fn evaluate(request: Request) -> Result<Value, String> {
             settings,
             options,
         } => predict::run(columns, rows, spec, settings, options),
+        Request::OrdinalPls { columns, rows, spec, settings, ordinal_columns } => ordinal_pls::run(columns, rows, spec, settings, ordinal_columns),
+        Request::OrdinalBootstrap { columns, rows, spec, settings, ordinal_columns, options } => ordinal_pls::bootstrap(columns, rows, spec, settings, ordinal_columns, options),
+        Request::ExperimentalPos { columns, rows, spec, settings, options } => pos::run_model(columns, rows, spec, settings, options),
+        Request::ExperimentalFimix { columns, rows, spec, settings, options } => fimix::run_model(columns, rows, spec, settings, options),
         Request::Permutation { entropy, n } => Ok(json!(rng::Pcg64::new(&entropy).permutation(n))),
         Request::Blindfolding {
             columns,

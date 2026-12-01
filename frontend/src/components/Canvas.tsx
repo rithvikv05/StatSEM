@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import '../model-canvas.css';
+import { EditableCanvasZoom } from './CanvasZoomControl';
 import { initModelCanvas } from '../utils/model-canvas';
 
 const Canvas = () => {
@@ -72,14 +73,10 @@ const Canvas = () => {
       </div>
 
       <div className="canvas-hud">
-        <div className="hud-zoom">
-          <div className="hud-zoom__btn" id="hud-snap" title="Toggle Grid Snap" style={{ borderRight: '1px solid var(--color-border-divider)', padding: '0 8px' }}>
-            <span className="material-symbols-outlined" style={{ fontSize: '14px', verticalAlign: 'middle' }}>grid_on</span>
-          </div>
-          <div className="hud-zoom__btn" id="hud-zoom-out">−</div>
-          <div className="hud-zoom__level" id="hud-zoom-level">100%</div>
-          <div className="hud-zoom__btn" id="hud-zoom-in">+</div>
+        <div className="hud-zoom__btn" id="hud-snap" title="Toggle Grid Snap">
+          <span className="material-symbols-outlined" style={{ fontSize: '14px' }}>grid_on</span>
         </div>
+        <EditableCanvasZoom />
         <div className="hud-controls">
           <button className="hud-btn" id="hud-fit">Fit to Screen</button>
         </div>

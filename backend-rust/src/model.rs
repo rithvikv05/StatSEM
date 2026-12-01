@@ -57,6 +57,9 @@ pub fn settings(input: &Value) -> Result<Value, String> {
             return Err(format!("Invalid setting: {key}"));
         }
     }
+    if let Some(method @ ("pairwise" | "em" | "knn")) = resolved["missing_treatment"].as_str() {
+        return Err(format!("Missing-data method '{method}' is not supported by the PLS analysis pipeline; choose mean replacement, listwise deletion, or none."));
+    }
     let iterations = numeric(&resolved["max_iter"]);
     if !iterations.is_finite() || iterations.fract() != 0.0 || !(0.0..=5000.0).contains(&iterations)
     {
@@ -117,6 +120,14 @@ pub fn numeric(value: &Value) -> f64 {
         Value::String(s) => s.trim().parse().unwrap_or(f64::NAN),
         _ => f64::NAN,
     }
+}
+
+/// Resolve the numeric missing codes used by complete-case analyses.
+pub fn missing_codes(settings: &Value) -> Result<Vec<f64>, String> {
+    let defaults = default_settings();
+    let codes = settings.get("missing_codes").unwrap_or(&defaults["missing_codes"]);
+    let codes = codes.as_array().ok_or("missing_codes must be an array")?;
+    Ok(codes.iter().map(numeric).filter(|v| !v.is_nan()).collect())
 }
 pub fn alias<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
     keys.iter()

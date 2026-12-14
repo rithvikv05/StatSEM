@@ -80,7 +80,7 @@ pub fn transformed(
     let selected: Vec<Vec<_>> = inverse.iter().map(|r| r[..endogenous].to_vec()).collect();
     Ok(matrix::multiply(&matrix::transpose(&terms), &selected))
 }
-fn cvm_stat(values: &[f64]) -> f64 {
+pub(crate) fn cvm_stat(values: &[f64]) -> f64 {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
     let n = values.len() as f64;

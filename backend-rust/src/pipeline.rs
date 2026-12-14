@@ -185,13 +185,14 @@ fn run_inner(
             let mean = stats::mean(&raw, None);
             raw.iter().map(|v| v / mean).collect()
         });
-    for (j, column) in required.iter().enumerate() {
+    let moments: Vec<_> = required.iter().enumerate().map(|(j, column)| {
         let values: Vec<_> = prepared.iter().map(|row| row[j]).collect();
         let sd = stats::std(&values, weights.as_deref(), 0);
         if !sd.is_finite() || sd == 0.0 {
             return Err(format!("Indicator column '{column}' is constant or has invalid variance."));
         }
-    }
+        Ok((stats::mean(&values, weights.as_deref()), sd))
+    }).collect::<Result<_, _>>()?;
     for block in &mut parsed.blocks {
         let indices: Vec<_> = block
             .indicators
@@ -213,9 +214,7 @@ fn run_inner(
             .iter()
             .map(|&j| {
                 let column: Vec<_> = prepared.iter().map(|r| r[j]).collect();
-                let mean = stats::mean(&column, weights.as_deref());
-                let sd = stats::std(&column, weights.as_deref(), 0);
-                let sd = if sd == 0.0 { 1.0 } else { sd };
+                let (mean, sd) = moments[j];
                 match result_type {
                     "unstandardized" => column,
                     "mean_centered" => column.iter().map(|v| v - mean).collect(),
@@ -279,6 +278,17 @@ fn run_inner(
     result["retained_rows"] = json!(retained);
     result["indicator_columns"] = json!(required);
     result["indicator_data_original"] = json!(prepared);
+    if compute_fit {
+        result["indicator_standardization"] = json!(moments);
+        result["indicator_normality"] = json!((0..required.len()).map(|j| {
+            let values: Vec<_> = prepared.iter().map(|row| row[j]).collect();
+            crate::dataset_statistics::cvm_normality(&values)
+        }).collect::<Vec<_>>());
+        result["measurement_assignments"] = json!(parsed.blocks.iter().map(|block| {
+            json!({"construct": block.id, "indicators": block.indicators,
+                "type": block.measurement_type, "mode": block.outer_mode, "weighting": block.weighting})
+        }).collect::<Vec<_>>());
+    }
     // Output names use the resolved indicator-column mapping, like Python.
     result["indicator_names"] = Value::Object(
         parsed

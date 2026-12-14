@@ -16,7 +16,8 @@ interface ResultsNavigationProps {
   onSelectSavedCalculation?: (id: string) => void;
   activeCalculation?: string;
   analysisOnly?: boolean;
-  hasBootstrap?: boolean;
+  bootstrapPages?: Array<[string, string]>;
+  modelDataPages?: Array<[string, string]>;
   hasHypotheses?: boolean;
   mgaAvailable?: string[];
   hasModeration?: boolean;
@@ -78,9 +79,12 @@ const RESULT_SEARCH_ALIASES: Record<string, string> = {
   discriminant_fornell: 'discriminant validity',
   collinearity_inner: 'variance inflation factor predictors',
   collinearity_outer: 'variance inflation factor indicators',
+  construct_correlations: 'latent variable correlations Pearson',
+  indicator_descriptives: 'descriptive statistics indicators',
+  bootstrap_distributions: 'histograms bootstrap estimates',
 };
 
-function standardResultGroups({ snapshot, hasRedundancy, hasSpecificIndirect, hasModeration, moderationSections = [], hasBootstrap, hasHypotheses }: ResultAvailability) {
+function standardResultGroups({ snapshot, hasRedundancy, hasSpecificIndirect, hasModeration, moderationSections = [], bootstrapPages = [], modelDataPages = [], hasHypotheses }: ResultAvailability) {
   return [
     { label: 'Structural relationships', items: [
       ['path_coefficients', 'Path coefficients'],
@@ -105,12 +109,13 @@ function standardResultGroups({ snapshot, hasRedundancy, hasSpecificIndirect, ha
         ? moderationSections.map(({ id, label }) => [id, label])
         : [['moderation', 'Conditional effects']] : []),
     ] },
-    ...(hasBootstrap ? [{ label: 'Bootstrap inference', items: [['bootstrap_paths', 'Structural paths'], ['bootstrap_loadings', 'Outer loadings']] }] : []),
+    ...(bootstrapPages.length ? [{ label: 'Bootstrap inference', items: bootstrapPages }] : []),
     { label: 'Model diagnostics', items: [
-      ['model_fit', 'Model fit (SRMR)'],
+      ['model_fit', 'Model fit'],
       ['collinearity_inner', 'Inner model VIF'],
       ['collinearity_outer', 'Outer model VIF'],
     ] },
+    ...(modelDataPages.length ? [{ label: 'Model and inputs', items: modelDataPages }] : []),
   ];
 }
 
@@ -158,7 +163,8 @@ export const ResultsNavigation: React.FC<ResultsNavigationProps> = ({
   onSelectSavedCalculation,
   activeCalculation,
   analysisOnly = false,
-  hasBootstrap = false,
+  bootstrapPages = [],
+  modelDataPages = [],
   hasHypotheses = false,
   mgaAvailable,
   hasModeration = false,
@@ -205,7 +211,7 @@ export const ResultsNavigation: React.FC<ResultsNavigationProps> = ({
     ? activeTab.split('__')
     : [activeTab, subViews[0]?.[0] || ''];
 
-  const standardGroups = standardResultGroups({ snapshot, hasRedundancy, hasSpecificIndirect, hasModeration, moderationSections, hasBootstrap, hasHypotheses });
+  const standardGroups = standardResultGroups({ snapshot, hasRedundancy, hasSpecificIndirect, hasModeration, moderationSections, bootstrapPages, modelDataPages, hasHypotheses });
   const mgaDirectItems = mgaResultItems({ hasMicom, hasSpecificIndirect });
 
   // Collapse / Expand All toggle logic

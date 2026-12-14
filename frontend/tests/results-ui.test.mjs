@@ -20,7 +20,7 @@ before(async () => {
     }],
   });
   components = Object.assign({}, ...await Promise.all([
-    'ConnectionAppearance', 'NodeAppearance', 'ResultsNavigation', 'CalculationMenu', 'AnalysisModal', 'PowerAnalysisSelect', 'ModelFitResults', 'SpecificIndirectResults', 'RunDetails', 'ModerationDetails', 'AdvancedResultPanels', 'InlineAnalysisResults', 'StandaloneAnalysisResults', 'PathTemplateModal', 'BootstrapInference', 'HypothesisTestingPanel', 'CollinearityResults', 'DatasetStatistics',
+    'ConnectionAppearance', 'NodeAppearance', 'ResultsNavigation', 'CalculationMenu', 'AnalysisModal', 'PowerAnalysisSelect', 'ModelFitResults', 'SpecificIndirectResults', 'RunDetails', 'ModerationDetails', 'AdvancedResultPanels', 'InlineAnalysisResults', 'StandaloneAnalysisResults', 'PathTemplateModal', 'BootstrapInference', 'ModelDataResults', 'HypothesisTestingPanel', 'CollinearityResults', 'DatasetStatistics',
   ].map(name => server.ssrLoadModule(`/src/components/${name}.tsx`))));
   Object.assign(components, await server.ssrLoadModule('/src/utils/result-search.ts'));
   Object.assign(components, await server.ssrLoadModule('/src/utils/window-drag.ts'));
@@ -37,6 +37,7 @@ before(async () => {
 after(async () => { await server?.close(); });
 
 const render = (component, props) => renderToStaticMarkup(React.createElement(component, props));
+const bootstrapPages = [['bootstrap_paths', 'Structural paths'], ['bootstrap_loadings', 'Indicator loadings']];
 
 test('calculation preflight counts listwise exclusions and blocks incomplete models', () => {
   const spec = { constructs: [{ id: 'a', name: 'Trust', indicators: ['a1'] }],
@@ -221,9 +222,9 @@ test('calculation navigation only shows sections belonging to the selected resul
     assert.doesNotMatch(html, /Model checks|Outer loadings|Bootstrap inference|MICOM/);
     assert.match(html, /Select saved calculation/);
   }
-  const normal = render(components.ResultsNavigation, { activeTab: 'path_coefficients', onSelect() {}, hasBootstrap: false });
+  const normal = render(components.ResultsNavigation, { activeTab: 'path_coefficients', onSelect() {}, bootstrapPages: [] });
   assert.doesNotMatch(normal, /Bootstrap inference/);
-  const bootstrap = render(components.ResultsNavigation, { activeTab: 'path_coefficients', onSelect() {}, hasBootstrap: true });
+  const bootstrap = render(components.ResultsNavigation, { activeTab: 'path_coefficients', onSelect() {}, bootstrapPages });
   assert.match(bootstrap, /Bootstrap inference/);
   const permutation = render(components.ResultsNavigation, { activeTab: 'path_coefficients__permutation_test', onSelect() {}, isMga: true, hasMicom: true, mgaAvailable: ['path_coefficients'] });
   assert.match(permutation, /Permutation test/);
@@ -250,26 +251,97 @@ test('run details use the same separated navigation for standard and MGA results
 
 test('bootstrap navigation and separate tables are available in live and snapshot results', () => {
   for (const snapshot of [false, true]) {
-    const html = render(components.ResultsNavigation, { activeTab: 'bootstrap_paths', onSelect() {}, hasBootstrap: true, snapshot });
+    const html = render(components.ResultsNavigation, { activeTab: 'bootstrap_paths', onSelect() {}, bootstrapPages, snapshot });
     assert.match(html, /Bootstrap inference/);
     assert.match(html, /Structural paths/);
-    assert.match(html, /Outer loadings/);
+    assert.match(html, /Indicator loadings/);
   }
   const results = { significance: {
     paths: [{ from: 'A', to: 'B', original: 0.5, p_value: 0.000002, ci_low: 0.2, ci_high: 0.7 }],
     loadings: [{ construct: 'A', indicator: 'a1', original: 0.8, p_value: 0.02, ci_low: 0.6, ci_high: 0.9 }],
   } };
   const props = { results, constructName: id => id, indicatorName: id => id };
-  const paths = render(components.BootstrapInference, { ...props, section: 'paths' });
-  const loadings = render(components.BootstrapInference, { ...props, section: 'loadings' });
+  const paths = render(components.BootstrapInference, { ...props, section: 'bootstrap_paths' });
+  const loadings = render(components.BootstrapInference, { ...props, section: 'bootstrap_loadings' });
   assert.match(paths, /A → B/);
   assert.doesNotMatch(paths, /a1|<th>Significance/);
   assert.match(loadings, /a1/);
   assert.doesNotMatch(loadings, /A → B|<th>Significance/);
-  for (const html of [paths, loadings]) assert.match(html, /sig-legend-minimal/);
+  for (const html of [paths, loadings]) assert.match(html, /scope="colgroup"/);
   const sections = components.compileReportData({ modelName: 'Model', plsResults: results }).sections;
   assert.ok(sections.some(section => section.title === 'Bootstrapping: Path Coefficients'));
   assert.ok(sections.some(section => section.title === 'Bootstrapping: Outer Loadings'));
+});
+
+test('supplemental bootstrap tables expose saved methods and keep resample exports complete', () => {
+  const parameter = { original: 0.5, n_samples: 52, mean: 0.49, se: 0.1,
+    confidence_intervals: { percentile: [0.32, 0.67], bias_corrected: [0.34, 0.71] } };
+  const key = 'path:GC (A -> B)->B';
+  const results = { bootstrap: {
+    parameter_summary: { 'weight:A->a1': parameter, 'specific_indirect:A -> C -> B': parameter, [key]: parameter },
+    settings: { significance_level: 0.05, ci_method: 'percentile' },
+    parameter_names: [key], samples_matrix: Array.from({ length: 52 }, () => [0.5]),
+    histograms: { [key]: { min: 0.25, max: 0.75, counts: [14, 38] } },
+  } };
+  const pages = components.bootstrapResultPages(results);
+  for (const id of ['bootstrap_weights', 'bootstrap_specific_indirect', 'bootstrap_samples', 'bootstrap_distributions']) {
+    assert.ok(pages.some(([page]) => page === id));
+  }
+  const props = { results, constructName: id => id, indicatorName: id => id };
+  const intervals = render(components.BootstrapInference, { ...props, section: 'bootstrap_weights' });
+  assert.match(intervals, /Percentile · 95% CI/);
+  assert.match(intervals, /Bias-corrected · 95% CI/);
+  assert.match(intervals, /0\.3400/);
+  assert.doesNotMatch(intervals, /BCa/);
+  const distributions = render(components.BootstrapInference, { ...props, section: 'bootstrap_distributions' });
+  assert.match(distributions, /GC \(A -&gt; B\) → B/);
+  assert.match(distributions, /Frequency/);
+  const section = 'bootstrap_samples';
+  assert.doesNotMatch(render(components.BootstrapInference, { ...props, section }), />52<\/td>/);
+  assert.match(render(components.BootstrapInference, { ...props, section, forExport: true }), />52<\/td>/);
+});
+
+test('model input tables preserve row identity, exact scaling metadata and full exports', () => {
+  const results = {
+    indicator_columns: ['score'], indicator_data_original: Array.from({ length: 52 }, (_, i) => [i + 2]),
+    retained_rows: Array.from({ length: 52 }, (_, i) => i + 4),
+    indicator_standardization: [[1, 2]], settings: { weight_column: 'weights' },
+    indicator_normality: [{ statistic: 1.1, p_upper_bound: 7.37e-10 }],
+  };
+  const props = { results, constructName: id => id, indicatorName: id => id };
+  assert.ok(components.modelDataResultPages(results).some(([id]) => id === 'indicator_standardized'));
+  assert.ok(!components.modelDataResultPages({ ...results, indicator_standardization: undefined }).some(([id]) => id === 'indicator_standardized'));
+  const section = 'indicator_standardized';
+  const page = render(components.ModelDataResults, { ...props, section });
+  assert.match(page, />5<\/td><td>0\.5000/);
+  assert.doesNotMatch(page, />56<\/td>/);
+  assert.match(render(components.ModelDataResults, { ...props, section, forExport: true }), />56<\/td>/);
+  const summary = render(components.ModelDataResults, { ...props, section: 'indicator_descriptives' });
+  assert.match(summary, /Cramér–von Mises/);
+  assert.match(summary, /&lt; 7\.3700e-10/);
+});
+
+test('selected prediction sections use the page heading and retain report names', () => {
+  const id = 'predict';
+  const data = { indicator_metrics: [{ indicator: 'x', rmse_pls: 0.4, rmse_lm: 0.5 }], cvpat: {
+    overall: { versus_linear_model: { mean_difference: -0.1, p_one_sided: 0.01 } },
+  } };
+  for (const [section, title] of components.standaloneAnalysisSections(id, data).entries()) {
+    const html = render(components.StandaloneAnalysisResults, { id, data, section });
+    assert.doesNotMatch(html, /<h2>/);
+    assert.ok(html.includes(`data-report-title="${title}"`), title);
+  }
+  assert.match(render(components.StandaloneAnalysisResults, { id, data }), /<h2>Prediction errors<\/h2>/);
+});
+
+test('saved PLSpredict tables share the result table style without repeated section headings', () => {
+  const data = { indicator_metrics: [{ indicator: 'quality_1', pls_rmse: 0.4, lm_rmse: 0.5, q2_predict: 0.2 }],
+    overall_predictive_power: 'Medium', cvpat: { overall: { versus_linear_model: { mean_difference: -0.1, p_one_sided: 0.02 } } } };
+  const html = render(components.AdvancedResultPanels, { activeTab: 'predict', results: null, analysisResults: { predict: data } });
+  assert.equal((html.match(/class="scientific-table"/g) || []).length, 2);
+  assert.match(html, /data-report-title="Prediction errors"/);
+  assert.match(html, /data-report-title="Predictive ability comparison"/);
+  assert.doesNotMatch(html, /<h3|PLSpredict: Out-of-Sample Predictive Power|Predictive ability test/);
 });
 
 test('standalone analysis output displays native results without nested disclosure tables', () => {
@@ -336,7 +408,7 @@ test('bootstrap hypothesis reporting uses the run settings and leaves undefined 
   assert.match(html, /one-sided negative test/);
   assert.match(html, /Unavailable/);
   assert.doesNotMatch(html, /5,000|95% BCa CI/);
-  const inference = render(components.BootstrapInference, { results, section: 'paths', constructName: id => id, indicatorName: id => id });
+  const inference = render(components.BootstrapInference, { results, section: 'bootstrap_paths', constructName: id => id, indicatorName: id => id });
   assert.match(inference, /80% CI/);
 });
 
@@ -455,7 +527,8 @@ test('prediction output uses the native metrics and never defaults to high power
   } } });
   assert.match(html, /Q1/);
   assert.match(html, /0\.9000/);
-  assert.match(html, /No \(LM better\)/);
+  assert.match(html, /Lower error than benchmark/);
+  assert.match(html, /<td>No<\/td>/);
   assert.doesNotMatch(html, /High Predictive Power|majority of indicators/);
 });
 
@@ -463,7 +536,7 @@ test('prediction results show paired CVPAT losses and significance', () => {
   const html = render(components.AdvancedResultPanels, { activeTab: 'predict', results: {}, analysisResults: { predict: {
     indicator_metrics: [], cvpat: { overall: { versus_indicator_mean: { mean_pls_loss: 1.1, mean_benchmark_loss: 1.4, mean_difference: -0.3, p_one_sided: 0.04 }, versus_linear_model: { mean_pls_loss: 1.1, mean_benchmark_loss: 1.2, mean_difference: -0.1, p_one_sided: 0.2 } }, constructs: [] },
   } } });
-  for (const value of ['Predictive ability test', 'Indicator mean', 'Linear model', '-0.3000', '0.0400']) assert.ok(html.includes(value), value);
+  for (const value of ['Predictive ability comparison', 'Indicator mean', 'Linear model', '-0.3000', '0.0400']) assert.ok(html.includes(value), value);
 });
 
 test('group comparisons show the backend estimates and test p-values', () => {
@@ -675,7 +748,7 @@ test('exporting the fitted values section includes cases beyond its first displa
 });
 
 test('the full report catalog matches the current calculation, including MGA subviews', () => {
-  const pages = components.getResultExportPages({ hasBootstrap: true, hasSpecificIndirect: true, hasRunDetails: true });
+  const pages = components.getResultExportPages({ bootstrapPages, hasSpecificIndirect: true, hasRunDetails: true });
   assert.ok(pages.some(page => page.id === 'bootstrap_loadings'));
   assert.ok(pages.some(page => page.id === 'construct_scores'));
   for (const snapshot of [false, true]) {
@@ -712,7 +785,7 @@ test('full Excel and PDF output retain every table, including long and wide sect
   const config = {
     modelName: 'Corporate reputation', calculationName: 'CB-SEM', plsResults: {}, includeDiagram: false,
     providedSections: [
-      { title: 'Paths / estimates', headers: ['Path', 'Estimate'], rows: [['A → B', '0.123']] },
+      { title: 'Paths / estimates', headers: ['Path', 'β'], rows: [['A → B', '0.123']] },
       { title: 'Model fit', headers: ['Metric', 'Value'], rows: [['CFI', '0.998']] },
       { title: 'Wide output', headers: ['Item', ...Array.from({ length: 19 }, (_, i) => `Statistic ${i + 1}`)],
         rows: Array.from({ length: 75 }, (_, i) => [`Case ${i + 1}`, ...Array(19).fill('0.123')]) },
@@ -735,6 +808,8 @@ test('full Excel and PDF output retain every table, including long and wide sect
   assert.match(text, /\/Subtype \/Image/);
   assert.match(text, /Contents/);
   assert.match(text, /CB-SEM/);
+  assert.match(text, /<2192>/i);
+  assert.match(text, /<03b2>/i);
   assert.match(text, new RegExp(`Page ${pdf.getNumberOfPages()} of ${pdf.getNumberOfPages()}`));
 });
 
@@ -770,11 +845,11 @@ test('GSCA point estimates and bootstrap intervals have matching applicable colu
   const data = { parameters: [{ target: 'Y', term: 'X', kind: 'path', estimate: 0.5 }] };
   const point = render(components.StandaloneAnalysisResults, { id: 'gsca', section: 1, data });
   assert.doesNotMatch(point, /Std\. error|p-value|95% lower/);
-  assert.equal((point.match(/<th>/g) || []).length, (point.match(/<td>/g) || []).length);
+  assert.equal((point.match(/<th\b/g) || []).length, (point.match(/<td>/g) || []).length);
   const boot = render(components.StandaloneAnalysisResults, { id: 'gsca_bootstrap', section: 0, data });
   assert.match(boot, /Bootstrap mean/);
   assert.match(boot, /95% lower/);
-  assert.equal((boot.match(/<th>/g) || []).length, (boot.match(/<td>/g) || []).length);
+  assert.equal((boot.match(/<th\b/g) || []).length, (boot.match(/<td>/g) || []).length);
 });
 
 test('partial CB-SEM diagnostic reports preserve available tables', () => {

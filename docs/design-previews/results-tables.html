@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StatSEM Results Table Drafts</title>
+<style>
+:root {
+  color-scheme: light;
+  --ink: #19191d;
+  --quiet: #575861;
+  --line: #dedee4;
+  --paper: #fff;
+  --canvas: #f6f6f8;
+  --accent: #6b4ee6;
+  --accent-pale: #f0ebff;
+  --font: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --serif: "Times New Roman", Georgia, serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--canvas); color: var(--ink); font: 14px/1.5 var(--font); }
+main { max-width: 1280px; margin: auto; padding: 35px 36px 46px; }
+h1 { margin: 0; font-size: clamp(24px, 3vw, 34px); line-height: 1.22; letter-spacing: -.035em; font-weight: 650; }
+.page-note { margin: 7px 0 20px; max-width: 64ch; color: var(--quiet); }
+.toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 15px; }
+.toolbar fieldset { margin: 0; padding: 0; border: 0; display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.toolbar legend { float: left; margin-right: 8px; font-size: 12px; font-weight: 600; color: var(--quiet); }
+.toolbar label { position: relative; }
+.toolbar input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.toolbar label span { display: block; background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.toolbar input:checked + span { border-color: #b5a7f8; color: #4d34b6; background: var(--accent-pale); font-weight: 650; }
+.toolbar input:focus-visible + span, .table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.options { display: grid; gap: 11px; }
+.draft { display: grid; grid-template-columns: minmax(155px, 195px) minmax(0, 1fr); gap: 24px; align-items: start; min-width: 0; background: var(--paper); padding: 18px 22px; border: 1px solid var(--line); border-radius: 9px; }
+.draft h2 { margin: 2px 0 4px; font-size: 15px; line-height: 1.3; font-weight: 650; letter-spacing: -.01em; }
+.draft p { margin: 0; }
+.draft .description { color: var(--quiet); font-size: 12px; line-height: 1.5; max-width: 24ch; }
+.draft .letter { color: #4d34b6; font-weight: 650; margin-right: 5px; }
+.specimen { min-width: 0; width: 100%; }
+body[data-width="narrow"] .specimen { max-width: 490px; }
+.table-title { font-size: 14px; font-weight: 650; margin-bottom: 7px; letter-spacing: -.01em; }
+.table-scroll { width: 100%; min-width: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: #b6b5bf #f3f3f6; }
+table { width: 100%; border-spacing: 0; font-size: 13px; font-variant-numeric: tabular-nums lining-nums; }
+table.matrix { min-width: 775px; }
+th, td { padding: 5px 10px; vertical-align: middle; text-align: center; }
+th { font-weight: 650; line-height: 1.3; }
+thead th:first-child, tbody th[scope="row"] { text-align: left; }
+tbody th[scope="row"] { font-weight: 500; overflow-wrap: anywhere; min-width: 130px; max-width: 360px; }
+tbody td { white-space: nowrap; }
+th.num, td.num { min-width: 53px; }
+th.interval, td.interval { min-width: 111px; }
+.table-note { padding-top: 6px; color: var(--quiet); font-size: 11px; line-height: 1.4; max-width: 102ch; }
+.table-note:empty, .scroll-hint[hidden] { display: none; }
+.scroll-hint { font-size: 11px; color: var(--quiet); padding: 4px 0 0; }
+.matrix th:not(:first-child), .matrix td:not(:first-child) { min-width: 67px; }
+.matrix th:first-child { position: sticky; left: 0; z-index: 1; background: var(--paper); white-space: nowrap; }
+.matrix tbody td.empty { color: #93939c; }
+.matrix small { display: block; font-size: 10px; font-weight: 400; color: var(--quiet); }
+
+.journal .specimen { font-family: var(--serif); }
+.journal .table-title { font-weight: 400; font-size: 16px; font-style: italic; letter-spacing: normal; }
+.journal .table-scroll { border-block: 1px solid #424247; }
+.journal table { font-size: 14px; }
+.journal th, .journal td { padding-block: 4px; }
+.journal thead th { border-bottom: 1px solid #797981; }
+.journal .table-note { font-size: 12px; }
+
+.workbench .table-scroll { border: 1px solid #e2e2e8; border-radius: 5px; }
+.workbench thead th { background: #f1f1f5; border-bottom: 1px solid #e2e2e8; }
+.workbench tbody tr:nth-child(even) > * { background: #f8f8fa; }
+.workbench .matrix thead th:first-child { background: #f1f1f5; }
+.workbench tbody th[scope="row"] { font-weight: 550; }
+
+.grouped .table-title { margin-bottom: 7px; }
+.grouped .table-scroll { border-bottom: 1px solid #40404a; }
+.grouped thead .spanner > th { border-top: 1px solid #40404a; border-bottom: 1px solid #c8c8d2; font-size: 11px; color: #41414c; text-align: center; font-weight: 600; padding: 4px 7px; background: #f4f3f8; }
+.grouped thead tr:last-child > th { border-bottom: 1px solid #93939f; }
+.grouped tbody tr + tr > * { border-top: 1px solid #ececf0; }
+.grouped th, .grouped td { padding-block: 4px; }
+.grouped .matrix thead .spanner > th:first-child { background: #f4f3f8; }
+
+@media (max-width: 800px) {
+  main { padding: 24px 16px 32px; }
+  .draft { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 12px; }
+  .draft .description { max-width: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .toolbar input + span { transition: background-color .12s ease; }
+}
+@media print {
+  @page { size: landscape; margin: 15mm; }
+  body { background: #fff; }
+  main { padding: 0; max-width: none; }
+  .toolbar, .scroll-hint { display: none !important; }
+  .draft { border: 0; border-radius: 0; grid-template-columns: 150px minmax(0, 1fr); padding: 12px 0; break-inside: avoid; }
+  body[data-width="narrow"] .specimen { max-width: none; }
+  .table-scroll { overflow: visible; }
+  table.matrix { min-width: 0; }
+  .matrix th:not(:first-child), .matrix td:not(:first-child) { min-width: 0; }
+  .matrix th:first-child { position: static; }
+  thead { display: table-header-group; }
+}
+</style>
+</head>
+<body data-width="full">
+<main>
+  <header>
+    <h1>StatSEM Results Table Drafts</h1>
+    <p class="page-note">Compare three styles using the same illustrative results.</p>
+  </header>
+  <div class="toolbar">
+    <fieldset aria-label="Example table">
+      <legend>Table</legend>
+      <label><input type="radio" name="specimen" value="paths" checked><span>Structural paths</span></label>
+      <label><input type="radio" name="specimen" value="fit"><span>Model fit</span></label>
+      <label><input type="radio" name="specimen" value="htmt"><span>HTMT matrix</span></label>
+    </fieldset>
+    <fieldset aria-label="Preview width">
+      <legend>Width</legend>
+      <label><input type="radio" name="width" value="full" checked><span>Full</span></label>
+      <label><input type="radio" name="width" value="narrow"><span>Narrow</span></label>
+    </fieldset>
+  </div>
+  <div class="options">
+    <section class="draft journal" aria-labelledby="design-a">
+      <header><h2 id="design-a"><span class="letter">A</span> Journal rules</h2><p class="description">Serif type and three horizontal rules, with a note below the table.</p></header>
+      <div class="specimen" data-design="a"></div>
+    </section>
+    <section class="draft workbench" aria-labelledby="design-b">
+      <header><h2 id="design-b"><span class="letter">B</span> Clean results</h2><p class="description">App typography, a quiet header, and light shading to help track rows.</p></header>
+      <div class="specimen" data-design="b"></div>
+    </section>
+    <section class="draft grouped" aria-labelledby="design-c">
+      <header><h2 id="design-c"><span class="letter">C</span> Grouped columns</h2><p class="description">Compact rows and grouped headings for reading estimates and inference together.</p></header>
+      <div class="specimen" data-design="c"></div>
+    </section>
+  </div>
+</main>
+<script>
+const examples = {
+  paths: {
+    title: 'Structural Path Estimates',
+    columns: ['Path', 'Estimate', 'SE', '95% CI', 'p value', 'Decision'],
+    groups: [['', 1], ['Estimation', 2], ['Inference', 3]],
+    rows: [
+      ['Competence → Satisfaction', '0.090', '0.062', '[−0.031, 0.211]', '0.147', 'Not supported'],
+      ['Likability → Satisfaction', '0.541', '0.071', '[0.402, 0.680]', '2.54 × 10⁻¹⁴', 'Supported'],
+      ['Satisfaction → Loyalty', '0.488', '0.066', '[0.359, 0.617]', '1.43 × 10⁻¹³', 'Supported'],
+      ['Perceived quality of service interactions → Customer loyalty over time', '−0.020', '0.053', '[−0.124, 0.084]', '0.706', 'Not supported'],
+    ],
+    note: '<em>Note.</em> Estimates are standardized. SE = standard error. CI = confidence interval. Two-sided tests.'
+  },
+  fit: {
+    title: 'Fit Indices for Candidate Models',
+    columns: ['Model', 'χ²', 'df', 'CFI', 'TLI', 'RMSEA', '90% CI', 'SRMR'],
+    groups: [['', 1], ['Model test', 2], ['Incremental fit', 2], ['Residual fit', 3]],
+    rows: [
+      ['Measurement model', '74.216', '48', '0.982', '0.975', '0.043', '[0.022, 0.061]', '0.034'],
+      ['Proposed structural model', '81.337', '50', '0.979', '0.972', '0.046', '[0.027, 0.063]', '0.038'],
+      ['Alternative model with equality constraints', '103.592', '54', '0.966', '0.958', '0.057', '[0.040, 0.074]', '0.048'],
+    ],
+    note: '<em>Note.</em> CFI = comparative fit index. TLI = Tucker–Lewis index. RMSEA = root mean square error of approximation. SRMR = standardized root mean square residual.'
+  },
+  htmt: {
+    title: 'Discriminant Validity by Construct',
+    columns: ['Construct', '1 COMP', '2 LIKE', '3 SAT', '4 LOY', '5 SQ', '6 PV', '7 TR', '8 COM'],
+    groups: [['', 1], ['HTMT ratios', 8]],
+    rows: [
+      ['1. Competence'],
+      ['2. Likability', '0.648'],
+      ['3. Satisfaction', '0.571', '0.793'],
+      ['4. Loyalty', '0.508', '0.701', '0.811'],
+      ['5. Service quality', '0.709', '0.619', '0.777', '0.635'],
+      ['6. Perceived value', '0.585', '0.511', '0.692', '0.630', '0.723'],
+      ['7. Trust', '0.638', '0.682', '0.748', '0.782', '0.710', '0.677'],
+      ['8. Commitment', '0.538', '0.575', '0.666', '0.822', '0.649', '0.598', '0.765'],
+    ],
+    note: '<em>Note.</em> HTMT = heterotrait–monotrait ratio. Values are shown below the diagonal.'
+  },
+};
+const specimenViews = [...document.querySelectorAll('.specimen')];
+const makeCell = (tag, text) => {
+  const cell = document.createElement(tag);
+  cell.textContent = text;
+  return cell;
+};
+function render(kind) {
+  const example = examples[kind];
+  specimenViews.forEach(view => {
+    const title = document.createElement('div');
+    title.className = 'table-title';
+    title.id = 'table-title-' + view.dataset.design;
+    title.textContent = example.title;
+    const scroll = document.createElement('div');
+    scroll.className = 'table-scroll';
+    const table = document.createElement('table');
+    table.setAttribute('aria-labelledby', title.id);
+    if (kind === 'htmt') table.className = 'matrix';
+    const header = table.createTHead();
+    if (view.dataset.design === 'c') {
+      const bands = header.insertRow();
+      bands.className = 'spanner';
+      example.groups.forEach(([label, size]) => {
+        const cell = makeCell('th', label);
+        cell.colSpan = size;
+        if (size > 1) cell.scope = 'colgroup';
+        bands.append(cell);
+      });
+    }
+    const labels = header.insertRow();
+    example.columns.forEach((text, index) => {
+      const cell = makeCell('th', text);
+      cell.scope = 'col';
+      if (text.endsWith('CI')) cell.className = 'interval';
+      else if (index && text !== 'Decision') cell.className = 'num';
+      labels.append(cell);
+    });
+    const body = table.createTBody();
+    example.rows.forEach((values, rowIndex) => {
+      const row = body.insertRow();
+      const label = makeCell('th', values[0]);
+      label.scope = 'row';
+      row.append(label);
+      example.columns.slice(1).forEach((column, i) => {
+        const text = values[i + 1] ?? (kind === 'htmt' && rowIndex === i ? '—' : '');
+        const cell = makeCell('td', text);
+        if (text === '—') cell.className = 'empty';
+        if (column.endsWith('CI')) cell.classList.add('interval');
+        else if (column !== 'Decision') cell.classList.add('num');
+        row.append(cell);
+      });
+    });
+    const hint = document.createElement('p');
+    hint.className = 'scroll-hint';
+    hint.id = 'scroll-hint-' + view.dataset.design;
+    hint.textContent = 'Scroll horizontally to see all columns.';
+    scroll.append(table);
+    const note = document.createElement('p');
+    note.className = 'table-note';
+    note.innerHTML = example.note;
+    view.replaceChildren(title, scroll, hint, note);
+  });
+  updateOverflow();
+}
+function updateOverflow() {
+  specimenViews.forEach(view => {
+    const scroll = view.querySelector('.table-scroll');
+    if (!scroll) return;
+    const hint = view.querySelector('.scroll-hint');
+    const overflow = scroll.scrollWidth > scroll.clientWidth + 1;
+    hint.hidden = !overflow;
+    if (overflow) {
+      scroll.tabIndex = 0;
+      scroll.setAttribute('role', 'region');
+      scroll.setAttribute('aria-labelledby', view.querySelector('.table-title').id);
+      scroll.setAttribute('aria-describedby', hint.id);
+    } else {
+      for (const attribute of ['tabindex', 'role', 'aria-labelledby', 'aria-describedby']) scroll.removeAttribute(attribute);
+    }
+  });
+}
+document.querySelector('.toolbar').addEventListener('change', ({target}) => {
+  if (target.name === 'specimen') render(target.value);
+  else if (target.name === 'width') {
+    document.body.dataset.width = target.value;
+    updateOverflow();
+  }
+});
+render('paths');
+const resize = new ResizeObserver(updateOverflow);
+specimenViews.forEach(view => resize.observe(view));
+</script>
+</body>
+</html>

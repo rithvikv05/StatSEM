@@ -1,5 +1,5 @@
 import { isStructuralAnalysis, structuralAnalysisTitles } from '../utils/model-families';
-import React from 'react';
+import React, { createContext, useContext } from 'react';
 import { useStore } from '../store';
 import { formatNumber, formatPValue, normalizeDecimalDigits } from '../utils/number-format';
 
@@ -44,18 +44,34 @@ export const standaloneAnalysisSectionIndex = (tab: string) => {
   return Number.isInteger(index) && index >= 0 ? index : 0;
 };
 
-interface TableProps { title: string; headers: string[]; rows: React.ReactNode[][]; }
-const AnalysisTable: React.FC<TableProps> = ({ title, headers, rows }) => (
-  <section className="standalone-analysis__section">
-    <h2>{title}</h2>
-    {rows.length ? <div className="scientific-table-wrap"><table className="scientific-table">
-      <thead><tr>{headers.map((header, index) => <th key={index}>{header}</th>)}</tr></thead>
-      <tbody>{rows.map((row, index) => <tr key={index}>{row.map((cell, cellIndex) => <td key={cellIndex}>{cell}</td>)}</tr>)}</tbody>
-    </table></div> : <p className="results-empty-note">No results available.</p>}
-  </section>
-);
+const ActiveSectionHeading = createContext<string | undefined>(undefined);
 
-export const StandaloneAnalysisResults: React.FC<{ id: string; data: any; section?: number; forExport?: boolean }> = ({ id, data, section, forExport }) => {
+function AnalysisTable({ title, headers, rows, primary }: {
+  title: string; headers: React.ReactNode[]; rows: React.ReactNode[][]; primary?: boolean;
+}) {
+  const heading = useContext(ActiveSectionHeading);
+  return <section className="standalone-analysis__section">
+    {(!heading || (!primary && heading !== title)) && <h2>{title}</h2>}
+    {rows.length ? <div className="scientific-table-wrap" tabIndex={0} role="region" aria-label={title}>
+      <table className="scientific-table" data-report-title={title}>
+        <thead><tr>{headers.map((header, index) => <th key={index} scope="col">{header}</th>)}</tr></thead>
+        <tbody>{rows.map((row, index) => <tr key={index}>{row.map((cell, cellIndex) => <td key={cellIndex}>{cell}</td>)}</tr>)}</tbody>
+      </table>
+    </div> : <p className="results-empty-note">No results available.</p>}
+  </section>;
+}
+
+type StandaloneAnalysisProps = { id: string; data: any; section?: number; forExport?: boolean };
+
+export function StandaloneAnalysisResults(props: StandaloneAnalysisProps) {
+  const { id, data, section } = props;
+  const heading = section == null ? undefined : standaloneAnalysisSections(id, data)[section];
+  return <ActiveSectionHeading.Provider value={heading}>
+    <StandaloneAnalysisTables {...props} />
+  </ActiveSectionHeading.Provider>;
+}
+
+function StandaloneAnalysisTables({ id, data, section, forExport }: StandaloneAnalysisProps) {
   const { settings } = useStore();
   const [casePage, setCasePage] = React.useState(0);
   const digits = normalizeDecimalDigits(settings.decimalDigits);
@@ -66,7 +82,7 @@ export const StandaloneAnalysisResults: React.FC<{ id: string; data: any; sectio
   if (isStructuralAnalysis(id)) {
     const show = (index: number) => section == null || section === index;
     if (id.startsWith('regression_nca')) return <div className="standalone-analysis">
-      {show(0) && <AnalysisTable title="Ceiling effects" headers={['Predictor', 'Outcome', 'CE-FDH effect', 'CR-FDH effect', 'CR-FDH slope', 'CR-FDH intercept', 'CR accuracy', 'CE permutation p', 'CR permutation p']}
+      {show(0) && <AnalysisTable primary title="Ceiling effects" headers={['Predictor', 'Outcome', 'CE-FDH effect', 'CR-FDH effect', 'CR-FDH slope', 'CR-FDH intercept', 'CR accuracy', 'CE permutation p', 'CR permutation p']}
         rows={(data.relationships || []).map((r: any) => [r.predictor, r.outcome, fmt(r.effect_size_d), fmt(r.cr_effect_size_d), fmt(r.slope), fmt(r.intercept), fmt(r.cr_accuracy), fmtP(r.ce_p_value), fmtP(r.cr_p_value)])} />}
       {show(1) && (data.relationships || []).map((r: any, i: number) => <AnalysisTable key={i} title={`${r.predictor} → ${r.outcome}`} headers={['Outcome level (%)', 'Outcome value', 'CE required predictor (%)', 'CR required predictor (%)']} rows={(r.bottleneck_table || []).map((row: any) => [row.outcome_level_pct, fmt(row.outcome_value), fmt(row.ce_required_predictor_pct), fmt(row.cr_required_predictor_pct)])} />)}
     </div>;
@@ -87,24 +103,22 @@ export const StandaloneAnalysisResults: React.FC<{ id: string; data: any; sectio
     const pages = Math.max(1, Math.ceil(cases.length / 100));
     const page = Math.min(casePage, pages - 1);
     return <div className="standalone-analysis">
-      <p className="standalone-analysis__note">{data.n_samples} complete cases. {data.dropped_rows} excluded.</p>
       {(data.notes || []).map((note: string) => <p key={note} className="standalone-analysis__note">{note}</p>)}
-      {bootstrap && <p className="standalone-analysis__note">{data.successful_samples} of {data.requested_samples} resamples succeeded. Seed {data.seed}.</p>}
       {!bootstrap && show(0) && <>
         {data.fit && <AnalysisTable title="Overall fit" headers={['Statistic', 'Value']} rows={summary(data.fit)} />}
         {(data.equations || []).map((fit: any, i: number) => <AnalysisTable key={i} title={fit.outcome} headers={['Statistic', 'Value']} rows={summary(fit)} />)}
       </>}
-      {(bootstrap ? show(0) : show(1)) && <AnalysisTable title={bootstrap ? 'Bootstrap intervals' : 'Parameter estimates'}
+      {(bootstrap ? show(0) : show(1)) && <AnalysisTable primary title={bootstrap ? 'Bootstrap intervals' : 'Parameter estimates'}
         headers={['Outcome or component', 'Term', 'Type', ...(hasModerator ? ['Moderator', 'Level'] : []), 'Estimate', ...extras, ...(bootstrap ? ['Bootstrap mean'] : []), ...(hasInference ? ['Std. error', ...(bootstrap ? [] : ['Test statistic', 'p-value']), '95% lower', '95% upper'] : [])]}
         rows={(data.parameters || []).map((p: any) => [p.target, p.term, p.kind?.replaceAll('_', ' ') ?? '—', ...(hasModerator ? [p.moderator || '—', fmt(p.level)] : []), fmt(p.estimate),
           ...(extras.length ? id === 'logistic_regression' ? [fmt(p.odds_ratio), fmt(p.odds_ratio_lower), fmt(p.odds_ratio_upper)] : id === 'linear_regression' ? [fmt(p.standardized), fmt(p.vif)] : [fmt(p.standardized)] : []),
           ...(bootstrap ? [fmt(p.bootstrap_mean)] : []), ...(hasInference ? [fmt(p.standard_error), ...(bootstrap ? [] : [fmt(p.statistic), fmtP(p.p_value)]), fmt(p.ci_lower), fmt(p.ci_upper)] : [])])} />}
       {bootstrap && Object.keys(data.failures || {}).length > 0 && <AnalysisTable title="Failed resamples" headers={['Reason', 'Count']} rows={Object.entries(data.failures).map(([reason, count]) => [reason, fmt(count)])} />}
       {show(2) && cases.length > 0 && <>
-        <AnalysisTable title={id === 'logistic_regression' ? 'Fitted probabilities' : 'Fitted values and residuals'} headers={['Original row', 'Observed', 'Fitted', 'Residual']}
+        <AnalysisTable primary title={id === 'logistic_regression' ? 'Fitted probabilities' : 'Fitted values and residuals'} headers={['Original row', 'Observed', 'Fitted', 'Residual']}
           rows={(section == null || forExport ? cases : cases.slice(page * 100, (page + 1) * 100)).map((r: any) => [r.case, fmt(r.observed), fmt(r.fitted), fmt(r.residual)])} />
-        {section != null && !forExport && pages > 1 && <div><button type="button" disabled={page === 0} onClick={() => setCasePage(page - 1)}>Previous</button>
-          <span> Page {page + 1} of {pages} </span><button type="button" disabled={page + 1 >= pages} onClick={() => setCasePage(page + 1)}>Next</button></div>}
+        {section != null && !forExport && pages > 1 && <div className="results-table-view-switch"><button type="button" disabled={page === 0} onClick={() => setCasePage(page - 1)}>Previous</button>
+          <span className="results-page-count">Page {page + 1} of {pages}</span><button type="button" disabled={page + 1 >= pages} onClick={() => setCasePage(page + 1)}>Next</button></div>}
       </>}
       {['path_analysis', 'gsca'].includes(id) && show(2) && <>
         <AnalysisTable title="Direct and indirect effects" headers={['Predictor', 'Outcome', 'Direct', 'Total indirect', 'Total']} rows={(data.effects || []).map((r: any) => [r.source, r.target, fmt(r.direct), fmt(r.indirect), fmt(r.total)])} />
@@ -128,7 +142,7 @@ export const StandaloneAnalysisResults: React.FC<{ id: string; data: any; sectio
     return <div className="standalone-analysis">
       {(data.limitations || []).map((note: string) => <p key={note} className="standalone-analysis__note">{note}</p>)}
       {(section == null || section === 0) && <AnalysisTable title="Model fit" headers={['Statistic', 'Value']} rows={fitLabels.map(([key, label]) => [label, key === 'p_value' ? fmtP(data.fit?.[key]) : fmt(data.fit?.[key])])} />}
-      {(section == null || section === 1) && <AnalysisTable title="Model parameters" headers={['Parameter', 'Source', 'Target', 'Estimate', 'Standardized', 'Std. error', 'z', 'p-value', '95% CI lower', '95% CI upper']} rows={(data.parameters || []).map((row: any) => [row.kind?.replaceAll('_', ' '), row.source, row.target, row.fixed ? `${fmt(row.estimate)} (fixed)` : fmt(row.estimate), fmt(row.standardized), fmt(row.standard_error), fmt(row.z), fmtP(row.p_value), fmt(row.ci_lower), fmt(row.ci_upper)])} />}
+      {(section == null || section === 1) && <AnalysisTable primary title="Model parameters" headers={['Parameter', 'Source', 'Target', 'Estimate', 'Standardized', 'Std. error', <i>z</i>, <><i>p</i> value</>, '95% CI lower', '95% CI upper']} rows={(data.parameters || []).map((row: any) => [row.kind?.replaceAll('_', ' '), row.source, row.target, row.fixed ? `${fmt(row.estimate)} (fixed)` : fmt(row.estimate), fmt(row.standardized), fmt(row.standard_error), fmt(row.z), fmtP(row.p_value), fmt(row.ci_lower), fmt(row.ci_upper)])} />}
       {(section == null || section === 2) && <><AnalysisTable title="Direct, total indirect and total effects" headers={['Source', 'Target', 'Direct', 'Indirect', 'Total', 'Standardized direct', 'Standardized indirect', 'Standardized total']} rows={(data.effects || []).map((row: any) => [row.source, row.target, fmt(row.direct), fmt(row.indirect), fmt(row.total), fmt(row.standardized_direct), fmt(row.standardized_indirect), fmt(row.standardized_total)])} />
         {data.specific_indirect_effects == null ? <p className="standalone-analysis__note">{data.specific_indirect_effects === null ? 'Specific indirect effects exceed the display limit.' : 'Specific indirect effects are unavailable for this result.'}</p> :
           <AnalysisTable title="Specific indirect effects" headers={['Path', 'Estimate', 'Standardized']} rows={data.specific_indirect_effects.map((row: any) => [row.path.join(' → '), fmt(row.estimate), fmt(row.standardized)])} />}
@@ -163,9 +177,9 @@ export const StandaloneAnalysisResults: React.FC<{ id: string; data: any; sectio
     </div>;
   }
   if (id === 'cbsem_bootstrap') return <div className="standalone-analysis">
-    <p className="standalone-analysis__note">{data.successful_samples} of {data.requested_samples} replicates succeeded. Seed {data.seed}. {data.interval === 'bias_corrected' ? 'Bias-corrected percentile intervals.' : 'Percentile intervals.'}</p>
     {(data.limitations || []).map((note: string) => <p key={note} className="standalone-analysis__note">{note}</p>)}
-    <AnalysisTable title="Bootstrap intervals" headers={['Parameter', 'Source', 'Target', 'Original estimate', 'Bootstrap std. error', '95% CI lower', '95% CI upper']} rows={(data.parameters || []).map((row: any) => [row.kind?.replaceAll('_', ' '), row.source, row.target, fmt(row.estimate), fmt(row.standard_error), fmt(row.ci_lower), fmt(row.ci_upper)])} />
+    <AnalysisTable title="Bootstrap intervals" headers={['Parameter', 'Source', 'Target', 'Estimate', 'Standard error', '95% CI lower', '95% CI upper']} rows={(data.parameters || []).map((row: any) => [row.kind?.replaceAll('_', ' '), row.source, row.target, fmt(row.estimate), fmt(row.standard_error), fmt(row.ci_lower), fmt(row.ci_upper)])} />
+    <p className="standalone-analysis__note" data-report-note>{data.interval === 'bias_corrected' ? 'Bias-corrected percentile intervals.' : 'Percentile intervals.'}</p>
     {Object.keys(data.failures || {}).length > 0 && <AnalysisTable title="Replicate failures" headers={['Reason', 'Count']} rows={Object.entries(data.failures).map(([error, count]) => [error, fmt(count)])} />}
   </div>;
   if (id === 'cbsem_mga' || id === 'cbsem_invariance') return <div className="standalone-analysis">
@@ -219,8 +233,7 @@ export const StandaloneAnalysisResults: React.FC<{ id: string; data: any; sectio
         const better = row.pls_beats_lm ?? (pls != null && lm != null ? pls < lm : null);
         return [row.indicator || row.name || '—', fmt(pls), fmt(lm), fmt(row.q2_predict), better == null ? '—' : better ? 'Yes' : 'No'];
       })} />}
-      {data.cvpat && (section == null || section === 1) && <AnalysisTable title="Predictive ability comparison" headers={['Scope', 'Benchmark', 'PLS loss', 'Benchmark loss', 'Difference', 'p-value']} rows={comparisons} />}
-      {data.cvpat && (section == null || section === 1) && <p className="standalone-analysis__note">Negative loss differences favour PLS. P-values are one-sided.</p>}
+      {data.cvpat && (section == null || section === 1) && <AnalysisTable title="Predictive ability comparison" headers={['Scope', 'Benchmark', 'PLS loss', 'Benchmark loss', 'Difference', <>One-sided <i>p</i> value</>]} rows={comparisons} />}
     </div>;
   }
 
@@ -273,6 +286,8 @@ export const AnalysisRunDetails: React.FC<{ id: string; data: any }> = ({ id, da
     ['Repetitions', data?.repetitions ?? run.repetitions],
     ['Cases excluded', data?.dropped_rows], ['Iterations', data?.iterations],
     ['Subsamples', data?.requested_samples ?? data?.n_boot ?? run.n_boot ?? run.samples], ['Random seed', data?.seed ?? run.seed],
+    ['Resamples completed', data?.successful_samples ?? data?.actual_samples],
+    ['Resamples failed', data?.failed_samples ?? (data?.requested_samples != null && data?.successful_samples != null ? data.requested_samples - data.successful_samples : null)],
     ['Significance level', data?.nominal_alpha ?? run.alpha],
     ['Test type', data?.tails ?? run.tails], ['Direction', data?.direction ?? run.direction],
     ['Parallel processing', (data?.parallel ?? run.parallel) == null ? null : (data?.parallel ?? run.parallel) ? 'Enabled' : 'Disabled'],

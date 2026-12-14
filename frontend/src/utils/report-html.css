@@ -22,6 +22,8 @@ main{max-width:1320px;width:100%;margin:auto;padding:clamp(20px,4vw,60px)}
 .table-scroll{max-inline-size:100%;overflow:auto}.table-scroll:focus-visible{outline:2px solid var(--accent)}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:13px;text-align:start;table-layout:auto}
 thead{border-block:1px solid #766b88}tbody{border-bottom:1px solid #766b88}th,td{padding:8px 11px;text-align:start;vertical-align:top;overflow-wrap:anywhere;min-width:72px}
 th{font-weight:700;text-align:center}td:not(:first-child),td.numeric{text-align:center}tbody tr:not([hidden]):hover{background:#f5f1fc}
+thead th[scope=colgroup]{color:var(--accent);background:#f5f1fc;border-bottom:1px solid #d9cfee;border-inline-end:1px solid #d9cfee}
+thead th[scope=colgroup]:last-child{border-inline-end:0}
 footer{color:var(--muted);font-size:12px;border-top:1px solid var(--rule);padding-top:16px;margin-top:26px}
 @media(max-width:760px){.layout{display:block}.rail{position:static;max-height:none}.rail nav{max-height:180px;overflow:auto}}
 @media print{body,main,.result,.figure{background:white;color:black} .layout{display:block}.rail,.toolbar,.command{display:none}main{padding:0}.result,.figure{border:0;padding:0;margin:22px 0}.table-scroll{overflow:visible}table{font:10pt Georgia,serif;table-layout:fixed}th,td{padding:4px;min-width:0}thead{display:table-header-group}tr,.figure{break-inside:avoid}.table-header{break-after:avoid}.hero h1{font-size:27pt}}

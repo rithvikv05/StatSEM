@@ -27,9 +27,9 @@ export const ModerationDetails: React.FC<{ data: ModerationData; results: Result
       if (section != null && section !== String(index)) return null;
       const slopes = Array.isArray(effect.simple_slopes) ? effect.simple_slopes : [];
       return <section key={effect.id ?? index}>
-        <h3>{name(effect.source)} → {name(effect.target)}, moderated by {name(effect.moderator)}</h3>
-        {slopes.length > 0 && <><p className="moderation-note">Conditional direct effects (simple slopes). The plot uses construct-score units, with other predictors held at zero; inference appears after bootstrapping.</p><table className="scientific-table">
-          <thead><tr><th>Moderator level</th><th>Conditional slope</th><th>Standard error</th><th>p value</th><th>Confidence interval</th></tr></thead>
+        {section == null && <h3>{name(effect.source)} → {name(effect.target)}, moderated by {name(effect.moderator)}</h3>}
+        {slopes.length > 0 && <><table className="scientific-table" data-report-title={`${name(effect.source)} → ${name(effect.target)} · ${name(effect.moderator)}`}>
+          <thead><tr><th>Moderator level</th><th>Conditional slope</th><th>Standard error</th><th><i>p</i> value</th><th>Confidence interval</th></tr></thead>
           <tbody>{slopes.map((slope, i) => {
             const level = String(slope.moderator_level || '').split(' ')[0];
             const key = `simple_slope:${effect.interaction_term}->${effect.target}:${level}`;
@@ -41,14 +41,15 @@ export const ModerationDetails: React.FC<{ data: ModerationData; results: Result
               <td>{low != null && high != null ? `[${fmt(low)}, ${fmt(high)}]` : '—'}</td>
             </tr>;
           })}</tbody>
-        </table><SlopeChart slopes={slopes} predictor={name(effect.source)} outcome={name(effect.target)} />
+        </table><p className="results-table-note" data-report-note>Slopes use construct-score units, with other predictors held at zero.</p>
+          <SlopeChart slopes={slopes} predictor={name(effect.source)} outcome={name(effect.target)} />
           {effect.method === 'two_stage' && (effect.interaction_term?.split(' x ').length ?? 0) === 2 && <CustomSlope effect={effect} fmt={fmt} />}
         </>}
       </section>;
     })}
     {conditional.length > 0 && (section == null || section === 'indirect') && <section>
-      <h3>Conditional indirect effects</h3>
-      <table className="scientific-table"><thead><tr><th>Path</th><th>Moderator</th><th>Level</th><th>Indirect effect</th><th>Standard error</th><th>p value</th><th>Confidence interval</th></tr></thead>
+      {section == null && <h3>Conditional indirect effects</h3>}
+      <table className="scientific-table" data-report-title="Conditional indirect effects"><thead><tr><th>Path</th><th>Moderator</th><th>Level</th><th>Indirect effect</th><th>Standard error</th><th><i>p</i> value</th><th>Confidence interval</th></tr></thead>
         <tbody>{conditional.flatMap((item, i) => (item.conditional_effects ?? []).map((effect, j) => {
           const level = String(effect.w_label || '').split(' ')[0];
           const inference = summaries[`cond_indirect:${item.chain}(${item.moderator}):${level}`];

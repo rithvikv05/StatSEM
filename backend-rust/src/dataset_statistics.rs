@@ -2,6 +2,28 @@
 use crate::{inference, stats};
 use serde_json::{json, Value};
 
+pub(crate) fn cvm_normality(values: &[f64]) -> Option<Value> {
+    if values.len() < 8 { return None; }
+    let statistic = crate::copula::cvm_stat(values);
+    if !statistic.is_finite() { return None; }
+    let adjusted = statistic * (1.0 + 0.5 / values.len() as f64);
+    // Approximation to Stephens (1986), Table 4.9, as documented by nortest.
+    // https://search.r-project.org/CRAN/refmans/nortest/help/cvm.test.html
+    let square = adjusted * adjusted;
+    let p_value = if adjusted < 0.0275 {
+        -(-13.953 + 775.5 * adjusted - 12542.61 * square).exp_m1()
+    } else if adjusted < 0.051 {
+        -(-5.903 + 179.546 * adjusted - 1515.29 * square).exp_m1()
+    } else if adjusted < 0.092 {
+        (0.886 - 31.62 * adjusted + 10.897 * square).exp()
+    } else if adjusted < 1.1 {
+        (1.111 - 34.242 * adjusted + 12.832 * square).exp()
+    } else {
+        return Some(json!({"statistic": statistic, "p_upper_bound": 7.37e-10}));
+    };
+    Some(json!({"statistic": statistic, "p_value": p_value.clamp(0.0, 1.0)}))
+}
+
 fn sample(value: &Value) -> Result<Vec<f64>, String> {
     let values = value.as_array().ok_or("Expected a numeric sample")?;
     values.iter().map(|v| v.as_f64().filter(|x| x.is_finite()).ok_or_else(|| "Sample contains a non-numeric value".to_string())).collect()

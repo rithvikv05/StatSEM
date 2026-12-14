@@ -1,5 +1,6 @@
 import ExcelJS from 'exceljs';
 import { isDisplayedNumber } from './number-format';
+import type { ReportSectionData } from './reportGenerator';
 
 export interface ExtractedTableData {
   headers: string[];
@@ -8,7 +9,7 @@ export interface ExtractedTableData {
 }
 
 /** Extract tables from one result panel, with nearby headings and clean cells. */
-export function collectVisibleReportTables(container: Element | null, title: string, includeCollapsed = false): Array<{ title: string; subtitle?: string; headers: string[]; rows: string[][] }> {
+export function collectVisibleReportTables(container: Element | null, title: string, includeCollapsed = false): ReportSectionData[] {
   if (!container) return [];
   const heading = 'h1, h2, h3, h4, h5, .table-title, [data-table-title]';
   const tables = Array.from(container.querySelectorAll('table')).filter(table =>
@@ -24,10 +25,14 @@ export function collectVisibleReportTables(container: Element | null, title: str
     }
     const note = [table.previousElementSibling, table.nextElementSibling]
       .find(element => element?.hasAttribute('data-report-note'))?.textContent?.trim();
+    const headerRows = Array.from(table.tHead?.rows ?? []);
     return [{
       title: label || (tables.length === 1 ? title : `${title} ${index + 1}`),
       ...(note ? { subtitle: note } : {}),
       headers: data.headers,
+      ...(headerRows.length > 1 ? { headerRows: headerRows.map(row => Array.from(row.cells)
+        .filter(cell => !cell.matches('.no-export, [data-no-export="true"]'))
+        .map(cell => ({ text: cleanCellText(cell), columns: cell.colSpan, rows: cell.rowSpan }))) } : {}),
       rows: data.rows,
     }];
   });

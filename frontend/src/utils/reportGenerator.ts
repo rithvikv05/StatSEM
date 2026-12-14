@@ -53,6 +53,7 @@ export interface ReportSectionData {
   group?: string;
   subtitle?: string;
   headers: string[];
+  headerRows?: Array<Array<{ text: string; columns: number; rows: number }>>;
   rows: string[][];
 }
 
@@ -775,7 +776,9 @@ async function saveReportFile(blob: Blob, filename: string, filterName: string, 
 export async function buildPdfReport(config: ReportConfig) {
   const { metadata, sections } = compileReportData(config);
   const diagram = await reportDiagram(config);
-  const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+  const { registerPdfTableFonts, pdfTableFont } = await import('./pdfReportFonts');
+  const doc = new jsPDF({ unit: 'pt', format: 'a4', putOnlyUsedFonts: true });
+  registerPdfTableFonts(doc);
   const width = doc.internal.pageSize.getWidth();
   const height = doc.internal.pageSize.getHeight();
   const margin = 54;
@@ -870,8 +873,8 @@ export async function buildPdfReport(config: ReportConfig) {
     const dataWidth = Math.max(58, (tableWidth - stubWidth) / Math.max(1, columnCount - 1));
     autoTable(doc, {
       startY: y + 20 + caption.length * 15,
-      head: [section.headers.map(sanitizePdfText)],
-      body: section.rows.map(row => row.map(sanitizePdfText)),
+      head: [section.headers],
+      body: section.rows,
       margin: { left: margin, right: margin, top: 72, bottom: 54 },
       theme: 'plain',
       showHead: 'everyPage',
@@ -885,7 +888,7 @@ export async function buildPdfReport(config: ReportConfig) {
         color(true);
         doc.text(`Table ${index + 1} (continued)`, margin, 61);
       },
-      styles: { font: 'times', fontSize: 9, textColor: [32, 28, 49], cellPadding: { top: 4, right: 6, bottom: 4, left: 6 }, overflow: 'linebreak' },
+      styles: { font: pdfTableFont, fontSize: 9, textColor: [32, 28, 49], cellPadding: { top: 4, right: 6, bottom: 4, left: 6 }, overflow: 'linebreak' },
       headStyles: { fontStyle: 'bold', halign: 'center', lineWidth: { top: 0.6, bottom: 0.5 }, lineColor: [82, 76, 94] },
       didParseCell: ({ cell, section: kind, row, column }) => {
         // Use identical widths for headings and body so horizontal page breaks

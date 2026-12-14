@@ -108,19 +108,10 @@ export const MgaActiveTableView: React.FC<MgaActiveTableViewProps> = ({ report, 
     }];
   }), [rows, isPermutation]);
 
-  const viewToggle = (label: string) => (
-    <div style={{ display: 'flex', minWidth: 170, alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-      <span>{label}</span>
-      {relationRows.length > 0 && (
-        <div className="mga-table-view-toggle" aria-label="Table view">
-          <button type="button" className={viewMode === 'matrix' ? 'active' : ''} title="Matrix view" onClick={() => setViewMode('matrix')}>
-            <span className="material-symbols-outlined">grid_view</span>
-          </button>
-          <button type="button" className={viewMode === 'list' ? 'active' : ''} title="List view" onClick={() => setViewMode('list')}>
-            <span className="material-symbols-outlined">format_list_bulleted</span>
-          </button>
-        </div>
-      )}
+  const viewToggle = relationRows.length > 0 && (
+    <div className="results-table-view-switch" role="group" aria-label="Table view">
+      <button type="button" aria-pressed={viewMode === 'list'} onClick={() => setViewMode('list')}>List</button>
+      <button type="button" aria-pressed={viewMode === 'matrix'} onClick={() => setViewMode('matrix')}>Difference matrix</button>
     </div>
   );
 
@@ -128,15 +119,16 @@ export const MgaActiveTableView: React.FC<MgaActiveTableViewProps> = ({ report, 
     const sources = [...new Set(relationRows.map(row => row.source))];
     const targets = [...new Set(relationRows.map(row => row.target))];
     const values = new Map(relationRows.map(row => [`${row.source}\u0000${row.target}`, row.value]));
-    return (
-      <table className="scientific-table">
-        <thead><tr><th>{viewToggle('Source \\ Target')}</th>{targets.map(target => <th key={target}>{target}</th>)}</tr></thead>
+    return <>
+      <table className="scientific-table" data-report-title="Difference matrix">
+        <thead><tr><th>Source / Target</th>{targets.map(target => <th key={target}>{target}</th>)}</tr></thead>
         <tbody>{sources.map(source => <tr key={source}><td>{source}</td>{targets.map(target => {
           const value = values.get(`${source}\u0000${target}`);
           return <td key={target} className={value === undefined ? 'cell-empty' : undefined}>{value === undefined ? '—' : fmt(value)}</td>;
         })}</tr>)}</tbody>
       </table>
-    );
+      {viewToggle}
+    </>;
   }
 
   // MICOM view for permutation report
@@ -156,11 +148,11 @@ export const MgaActiveTableView: React.FC<MgaActiveTableViewProps> = ({ report, 
     const hiPct = `${((1 - alpha / 2) * 100).toFixed(1)}%`;
 
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+      <>
         <table className="scientific-table">
           <thead>
             <tr>
-              <th>{viewToggle('Parameter')}</th>
+              <th>Parameter</th>
               <th>Original ({groupA})</th>
               <th>Original ({groupB})</th>
               <th>Difference (A - B)</th>
@@ -191,7 +183,8 @@ export const MgaActiveTableView: React.FC<MgaActiveTableViewProps> = ({ report, 
             })}
           </tbody>
         </table>
-      </div>
+        {viewToggle}
+      </>
     );
   }
 
@@ -200,7 +193,9 @@ export const MgaActiveTableView: React.FC<MgaActiveTableViewProps> = ({ report, 
   const loPct = `${((alpha / 2) * 100).toFixed(1)}%`;
   const hiPct = `${((1 - alpha / 2) * 100).toFixed(1)}%`;
 
-  const getTableContent = () => {
+  const getTableContent = (): {
+    headers: React.ReactNode[]; renderRows: () => React.ReactNode; groupSize?: number;
+  } => {
     switch (subView) {
       case 'bootstrap_mga': {
         const headers = [
@@ -288,13 +283,10 @@ export const MgaActiveTableView: React.FC<MgaActiveTableViewProps> = ({ report, 
       case 'confidence_intervals': {
         const headers = [
           'Parameter',
-          `${loPct} (${groupA})`,
-          `${hiPct} (${groupA})`,
-          `${loPct} (${groupB})`,
-          `${hiPct} (${groupB})`,
+          loPct, hiPct, loPct, hiPct,
         ];
         return {
-          headers,
+          headers, groupSize: 2,
           renderRows: () =>
             mRows.map(r => (
               <tr key={r.key || r.parameter}>
@@ -310,19 +302,11 @@ export const MgaActiveTableView: React.FC<MgaActiveTableViewProps> = ({ report, 
       case 'bootstrapping_results': {
         const headers = [
           'Parameter',
-          `Original (${groupA})`,
-          `Original (${groupB})`,
-          `Mean (${groupA})`,
-          `Mean (${groupB})`,
-          `STDEV (${groupA})`,
-          `STDEV (${groupB})`,
-          `t-value (${groupA})`,
-          `t-value (${groupB})`,
-          `p-value (${groupA})`,
-          `p-value (${groupB})`,
+          'Estimate', 'Resample mean', 'Standard error', <><i>t</i> statistic</>, <><i>p</i> value</>,
+          'Estimate', 'Resample mean', 'Standard error', <><i>t</i> statistic</>, <><i>p</i> value</>,
         ];
         return {
-          headers,
+          headers, groupSize: 5,
           renderRows: () =>
             mRows.map(r => {
               const ta = getBootT(r.originalA, r.seA, r.tValueA);
@@ -333,17 +317,17 @@ export const MgaActiveTableView: React.FC<MgaActiveTableViewProps> = ({ report, 
                 <tr key={r.key || r.parameter}>
                   <td style={{ fontWeight: 500 }}>{r.parameter}</td>
                   <td>{fmt(r.originalA)}</td>
-                  <td>{fmt(r.originalB)}</td>
                   <td>{fmt(r.meanA)}</td>
-                  <td>{fmt(r.meanB)}</td>
                   <td>{fmt(r.seA)}</td>
-                  <td>{fmt(r.seB)}</td>
                   <td>{fmt(ta)}</td>
-                  <td>{fmt(tb)}</td>
-                  <td className={sigA ? 'cell-sig' : ''} style={sigA ? { color: 'var(--color-accent)', fontWeight: 600 } : undefined}>
+                  <td className={sigA ? 'results-p-significant' : undefined}>
                     {fmtP(r.pValueA)}
                   </td>
-                  <td className={sigB ? 'cell-sig' : ''} style={sigB ? { color: 'var(--color-accent)', fontWeight: 600 } : undefined}>
+                  <td>{fmt(r.originalB)}</td>
+                  <td>{fmt(r.meanB)}</td>
+                  <td>{fmt(r.seB)}</td>
+                  <td>{fmt(tb)}</td>
+                  <td className={sigB ? 'results-p-significant' : undefined}>
                     {fmtP(r.pValueB)}
                   </td>
                 </tr>
@@ -354,15 +338,20 @@ export const MgaActiveTableView: React.FC<MgaActiveTableViewProps> = ({ report, 
     }
   };
 
-  const { headers, renderRows } = getTableContent();
+  const { headers, renderRows, groupSize } = getTableContent();
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+    <>
       <table className="scientific-table">
         <thead>
-          <tr>
-            {headers.map((h, i) => (
-              <th key={i}>{i === 0 ? viewToggle(h) : h}</th>
+          {groupSize && <tr>
+            <th scope="col" rowSpan={2}>{headers[0]}</th>
+            <th scope="colgroup" colSpan={groupSize}>{groupA}</th>
+            <th scope="colgroup" colSpan={groupSize}>{groupB}</th>
+          </tr>}
+          <tr className={groupSize ? 'table-column-subhead' : undefined}>
+            {(groupSize ? headers.slice(1) : headers).map((h, i) => (
+              <th key={i} scope="col" className={groupSize && i === groupSize - 1 ? 'table-column-divider' : undefined}>{h}</th>
             ))}
           </tr>
         </thead>
@@ -370,7 +359,8 @@ export const MgaActiveTableView: React.FC<MgaActiveTableViewProps> = ({ report, 
           {renderRows()}
         </tbody>
       </table>
-    </div>
+      {viewToggle}
+    </>
   );
 };
 

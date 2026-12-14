@@ -928,8 +928,11 @@ fn bootstrap_start(body: &Value, query: &HashMap<String, String>) -> Result<Valu
         n_workers: if body["parallel"].as_bool() == Some(false) { Some(1) } else { None },
         model_settings: model_settings.clone(),
         include_raw_samples: body["include_raw_samples"].as_bool().unwrap_or(true),
+        include_histograms: body["include_histograms"].as_bool().unwrap_or(false),
         ..Default::default()
     };
+    let parallel = body["parallel"].as_bool().unwrap_or(true);
+    let dataset_name = text(body, query, "dataset_name");
     thread::spawn(move || {
         let progress_job = job.clone();
         let result = bootstrap::run_with_control(
@@ -945,7 +948,12 @@ fn bootstrap_start(body: &Value, query: &HashMap<String, String>) -> Result<Valu
             },
         );
         match result {
-            Ok(bootstrap_result) => {
+            Ok(mut bootstrap_result) => {
+                bootstrap_result["settings"]["parallel"] = json!(parallel);
+                bootstrap_result["settings"]["kept_resample_estimates"] = json!(bootstrap_result.get("samples_matrix").is_some());
+                if let Ok(job) = job.lock() {
+                    bootstrap_result["elapsed_seconds"] = json!(job.started.elapsed().as_secs_f64());
+                }
                 let mut results = match pipeline::run(columns, rows, model.clone(), model_settings) {
                     Ok(results) => results,
                     Err(error) => {
@@ -957,6 +965,7 @@ fn bootstrap_start(body: &Value, query: &HashMap<String, String>) -> Result<Valu
                     }
                 };
                 if results.is_object() {
+                    if let Some(name) = dataset_name { results["dataset_name"] = json!(name); }
                     results["bootstrap"] = bootstrap_result.clone();
                     results["significance"] = bootstrap_result;
                 }
@@ -1478,7 +1487,7 @@ mod tests {
             "paths":[{"from":"A","to":"B"}]
         });
         for consistent in [false, true] {
-            let body = json!({"project_path":path,"columns":columns,"rows":rows,"spec":spec,"consistent":consistent,"n_boot":8,"mode":"basic","parallel":false,"include_raw_samples":false});
+            let body = json!({"project_path":path,"columns":columns,"rows":rows,"spec":spec,"consistent":consistent,"n_boot":8,"mode":"basic","parallel":false,"include_raw_samples":false,"include_histograms":true});
             let started = bootstrap_start(&body, &HashMap::new()).unwrap();
             let job_id = started["job_id"].as_str().unwrap();
             let deadline = Instant::now() + std::time::Duration::from_secs(20);
@@ -1493,6 +1502,8 @@ mod tests {
             let saved = store.load_results("pls", Some("default"), Some(kind)).unwrap();
             assert!(saved["results"]["bootstrap"].is_object(), "{saved}");
             assert!(saved["results"]["bootstrap"]["parameter_summary"].is_object());
+            let histogram = saved["results"]["bootstrap"]["histograms"]["path:A->B"]["counts"].as_array().unwrap();
+            assert_eq!(histogram.iter().map(|v|v.as_u64().unwrap()).sum::<u64>(), 8);
             assert!(saved["results"]["bootstrap"].get("samples_dict").is_none());
             assert!(saved["results"]["bootstrap"].get("samples_matrix").is_none());
             assert_eq!(saved["results"]["is_consistent"] == true, consistent);

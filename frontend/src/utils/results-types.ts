@@ -76,6 +76,8 @@ export interface ResultsData {
   stop_criterion_history?: number[];
   algorithm?: string;
   is_consistent?: boolean;
+  dataset_name?: string;
+  settings?: Record<string, unknown>;
 }
 
 export interface MediationData { specific_indirect_effects?: IndirectPath[] }

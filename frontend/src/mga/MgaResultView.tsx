@@ -323,19 +323,8 @@ export const MgaResultView: React.FC<MgaResultViewProps> = ({ report }) => {
     }
 
     // Bootstrapping results
-    const headers = [
-      '',
-      `Original (${groupA})`,
-      `Original (${groupB})`,
-      `Mean (${groupA})`,
-      `Mean (${groupB})`,
-      `STDEV (${groupA})`,
-      `STDEV (${groupB})`,
-      `t value (${groupA})`,
-      `t value (${groupB})`,
-      `p value (${groupA})`,
-      `p value (${groupB})`,
-    ];
+    const measures = ['Estimate', 'Resample mean', 'Standard error', 't statistic', 'p value'];
+    const headers = ['Parameter', ...measures, ...measures];
     return {
       headers,
       displayRows: rows.map(r => {
@@ -346,14 +335,14 @@ export const MgaResultView: React.FC<MgaResultViewProps> = ({ report }) => {
           parameter: r.parameter,
           cells: [
             { raw: r.originalA },
-            { raw: r.originalB },
             { raw: r.meanA },
-            { raw: r.meanB },
             { raw: r.seA },
-            { raw: r.seB },
             { raw: ta },
-            { raw: tb },
             { raw: r.pValueA, isP: true, sig: typeof r.pValueA === 'number' ? r.pValueA < alpha : undefined },
+            { raw: r.originalB },
+            { raw: r.meanB },
+            { raw: r.seB },
+            { raw: tb },
             { raw: r.pValueB, isP: true, sig: typeof r.pValueB === 'number' ? r.pValueB < alpha : undefined },
           ],
         };
@@ -362,23 +351,24 @@ export const MgaResultView: React.FC<MgaResultViewProps> = ({ report }) => {
         sheetName,
         title,
         subtitle,
-        headers: ['Parameter', ...headers.slice(1)],
+        headers: ['Parameter', ...[groupA, groupB].flatMap(group => measures.map(measure => `${group} · ${measure}`))],
         rows: rows.map(r => [
           r.parameter,
           r.originalA,
-          r.originalB,
           r.meanA,
-          r.meanB,
           r.seA,
-          r.seB,
           getBootT(r.originalA, r.seA, r.tValueA),
-          getBootT(r.originalB, r.seB, r.tValueB),
           r.pValueA ?? null,
+          r.originalB,
+          r.meanB,
+          r.seB,
+          getBootT(r.originalB, r.seB, r.tValueB),
           r.pValueB ?? null,
         ]),
       },
     };
   }, [selection, rowsByCategory, groupA, groupB, report, alpha, oneTailed, ciLowLabel, ciHighLabel, settingRows]);
+  const groupedResamples = selection.kind === 'param' && selection.subView === 'bootstrapping_results';
 
   return (
     <div style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
@@ -533,7 +523,7 @@ export const MgaResultView: React.FC<MgaResultViewProps> = ({ report }) => {
 
         <div className="table-container">
           {selection.kind === 'setting' ? (
-            <div className="scientific-table-wrap">
+            <div className="scientific-table-wrap" role="region" tabIndex={0} aria-label={currentTitle}>
               <table className="scientific-table">
                 <thead>
                   <tr>
@@ -552,16 +542,18 @@ export const MgaResultView: React.FC<MgaResultViewProps> = ({ report }) => {
               </table>
             </div>
           ) : (
-            <div className="scientific-table-wrap">
+            <div className="scientific-table-wrap" role="region" tabIndex={0} aria-label={currentTitle}>
               <table className="scientific-table scientific-table--sticky-first">
                 <thead>
-                  <tr>
-                    {activeTable.headers.map((h, idx) => (
-                      <th
-                        key={idx}
-                        style={idx === 0 ? { minWidth: '180px' } : { textAlign: 'right' }}
-                      >
-                        {h}
+                  {groupedResamples && <tr>
+                    <th scope="col" rowSpan={2}>Parameter</th>
+                    <th scope="colgroup" colSpan={5}>{groupA}</th>
+                    <th scope="colgroup" colSpan={5}>{groupB}</th>
+                  </tr>}
+                  <tr className={groupedResamples ? 'table-column-subhead' : undefined}>
+                    {(groupedResamples ? activeTable.headers.slice(1) : activeTable.headers).map((h, idx) => (
+                      <th key={idx} scope="col" className={groupedResamples && idx === 4 ? 'table-column-divider' : undefined}>
+                        {h === 't statistic' ? <><i>t</i> statistic</> : h === 'p value' ? <><i>p</i> value</> : h || 'Parameter'}
                       </th>
                     ))}
                   </tr>
@@ -589,7 +581,7 @@ export const MgaResultView: React.FC<MgaResultViewProps> = ({ report }) => {
                           const cellClass =
                             cell.isP && typeof cell.sig === 'boolean' && hasVal
                               ? cell.sig
-                                ? 'cell-sig--p05 cell-value'
+                                ? 'results-p-significant'
                                 : 'cell-ns'
                               : undefined;
                           return (
@@ -597,7 +589,6 @@ export const MgaResultView: React.FC<MgaResultViewProps> = ({ report }) => {
                               key={cIdx}
                               className={cellClass}
                               title={hasVal ? String(cell.raw) : undefined}
-                              style={{ textAlign: 'right' }}
                             >
                               {hasVal ? (cell.isP ? formatPValue(cell.raw, decimalDigits, decimalSystem) : fmt(cell.raw)) : '—'}
                             </td>

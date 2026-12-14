@@ -26,7 +26,8 @@ import { ModerationDetails, moderationSections } from '../components/ModerationD
 import { RunDetails } from '../components/RunDetails';
 import { hasRunDetails } from '../utils/run-details';
 import { AnalysisRunDetails, StandaloneAnalysisResults, standaloneAnalysisTitles, standaloneAnalysisSections, standaloneAnalysisSectionIndex } from '../components/StandaloneAnalysisResults';
-import { BootstrapInference } from '../components/BootstrapInference';
+import { BootstrapInference, bootstrapResultPages } from '../components/BootstrapInference';
+import { ModelDataResults, modelDataResultPages, fullTableExportTabs } from '../components/ModelDataResults';
 import { CollinearityResults } from '../components/CollinearityResults';
 import RedundancyWizardModal from '../components/RedundancyWizardModal';
 import { DiagramExportModal } from '../components/DiagramExportModal';
@@ -249,7 +250,7 @@ const ModelEditor = () => {
     return savedCalculation || (isCbsem ? 'cbsem' : familyAnalyses[family]?.[0] ?? 'pls');
   });
   const openCurrentCalculationSettings = () => {
-    if (['bootstrap_significance', 'bootstrap_paths', 'bootstrap_loadings'].includes(activeResultTab)) {
+    if (activeResultTab.startsWith('bootstrap_')) {
       setBootstrapConsistent(activeCalculation === '_saved_consistent_pls' || activeCalculation === '_saved_consistent_bootstrap');
       setIsBootstrapModalOpen(true);
       return;
@@ -1726,6 +1727,9 @@ const ModelEditor = () => {
     return Array.from(set).sort();
   }, [plsResults]);
 
+  const bootstrapPages = useMemo(() => bootstrapResultPages(plsResults), [plsResults]);
+  const modelDataPages = useMemo(() => modelDataResultPages(plsResults), [plsResults]);
+
   const reportTabDetails = useMemo(() => {
     if (activeResultTab.startsWith('analysis_')) {
       const title = activeResultTab === 'analysis_run_details' ? 'Run details' : standaloneAnalysisSections(activeCalculation, analysisResultsMap[activeCalculation])[standaloneAnalysisSectionIndex(activeResultTab)] || standaloneAnalysisTitles[activeCalculation] || 'Analysis';
@@ -1734,6 +1738,8 @@ const ModelEditor = () => {
     if (activeResultTab.startsWith('moderation::')) {
       return { title: moderationSections(plsResults?.moderation, plsResults).find(item => item.id === activeResultTab)?.label || 'Moderation effects', badge: 'Moderation' };
     }
+    const supplemental = [...bootstrapPages, ...modelDataPages].find(([id]) => id === activeResultTab);
+    if (supplemental && !plsResults?.is_mga) return { title: supplemental[1], badge: '' };
     if (plsResults?.is_mga) {
       const [baseTab, subKey] = activeResultTab.includes('__')
         ? activeResultTab.split('__')
@@ -1832,10 +1838,7 @@ const ModelEditor = () => {
           badge: 'Y (standardized)',
         };
       case 'model_fit':
-        return {
-          title: 'Model fit (SRMR)',
-          badge: 'SRMR',
-        };
+        return { title: 'Model fit', badge: '' };
       case 'bootstrap_significance':
       case 'bootstrap_paths':
         return {
@@ -1843,7 +1846,7 @@ const ModelEditor = () => {
           badge: 'Bootstrap inference',
         };
       case 'bootstrap_loadings':
-        return { title: 'Outer loadings', badge: 'Bootstrap inference' };
+        return { title: 'Indicator loadings', badge: 'Bootstrap inference' };
       case 'hypotheses':
         return { title: 'Hypotheses', badge: 'Structural relationships' };
       case 'discriminant_htmt':
@@ -1861,7 +1864,7 @@ const ModelEditor = () => {
           badge: 'PLS',
         };
     }
-  }, [activeResultTab, plsResults, activeCalculation, analysisResultsMap]);
+  }, [activeResultTab, bootstrapPages, modelDataPages, plsResults, activeCalculation, analysisResultsMap]);
 
 
   useEffect(() => {
@@ -2076,7 +2079,8 @@ const ModelEditor = () => {
         hasHypotheses: !!Object.keys(activeHypotheses?.entries ?? {}).length,
         hasRunDetails: hasRunDetails(plsResults),
         hasRedundancy: !!plsResults?.convergent_validity_redundancy,
-        hasBootstrap: !!(plsResults?.bootstrap || plsResults?.significance),
+        bootstrapPages,
+        modelDataPages,
         hasSpecificIndirect: plsResults?.is_mga ? !!plsResults?.mga_report?.specificIndirectEffects?.length
           : !!(plsResults?.effects_decomposition?.specific_indirect?.length || plsResults?.structural?.specific_indirect?.length || mediation),
         isMga: !!plsResults?.is_mga,
@@ -2084,7 +2088,7 @@ const ModelEditor = () => {
         hasModeration: groups.length > 0,
         moderationSections: groups,
       });
-      const paginate = activeResultTab === 'construct_scores'
+      const paginate = activeResultTab === 'construct_scores' || fullTableExportTabs.has(activeResultTab)
         || (analysis?.data?.case_results?.length > 100 && standaloneAnalysisSectionIndex(activeResultTab) === 2);
       const sections = scope === 'current' ? paginate
         ? allResultSections([{ id: 'current', title: reportTabDetails.title, group: reportTabDetails.title,
@@ -2128,9 +2132,12 @@ const ModelEditor = () => {
 
   function renderResultTables(activeResultTab: string, forExport = false, mediation = analysisResultsMap.mediation) {
     const currentTabId = !plsResults?.is_mga && activeResultTab.includes('__') ? activeResultTab.split('__')[0] : activeResultTab;
+    const isStandardTable = !currentTabId.startsWith('analysis_');
     return (
       <div className="table-container">
-        <div className={currentTabId.startsWith('analysis_') ? undefined : 'scientific-table-wrap'}>
+        <div className={isStandardTable ? 'scientific-table-wrap' : undefined}
+          tabIndex={!forExport && isStandardTable ? 0 : undefined} role={isStandardTable ? 'region' : undefined}
+          aria-label={isStandardTable ? reportTabDetails.title : undefined}>
           {currentTabId.startsWith('analysis_') ? (
             analysisLoading[activeCalculation] ? <p className="results-empty-note">Loading analysis output…</p> : analysisErrors[activeCalculation] ? <p className="results-empty-note">{analysisErrors[activeCalculation]} <button type="button" onClick={() => void loadAnalysis(activeCalculation)}>Retry</button></p> : currentTabId === 'analysis_run_details' ? <div className="scientific-table-wrap"><AnalysisRunDetails id={activeCalculation} data={analysisResultsMap[activeCalculation]} /></div> : <>{activeCalculation === 'gsca' && standaloneAnalysisSectionIndex(activeResultTab) === 0 && analysisResultsMap.gsca?.component_scores && (
               <button type="button" className="results-tool-btn" disabled={savingGscaScores} onClick={() => void saveGscaScores()}>
@@ -2139,6 +2146,7 @@ const ModelEditor = () => {
             )}<StandaloneAnalysisResults id={activeCalculation} data={analysisResultsMap[activeCalculation]} section={standaloneAnalysisSectionIndex(activeResultTab)} forExport={forExport} /></>
           ) : plsResults?.is_mga && plsResults?.mga_report ? (
             <MgaActiveTableView
+              key={activeResultTab}
               report={plsResults.mga_report}
               activeTab={activeResultTab}
             />
@@ -2972,8 +2980,10 @@ const ModelEditor = () => {
                 ))}
               </tbody>
             </table>
-          ) : ['bootstrap_paths', 'bootstrap_significance', 'bootstrap_loadings'].includes(currentTabId) ? (
-            <BootstrapInference results={plsResults} section={currentTabId === 'bootstrap_loadings' ? 'loadings' : 'paths'} constructName={getConstructName} indicatorName={getIndicatorName} />
+          ) : currentTabId.startsWith('bootstrap_') ? (
+            <BootstrapInference key={currentTabId} results={plsResults} section={currentTabId} constructName={getConstructName} indicatorName={getIndicatorName} forExport={forExport} />
+          ) : modelDataPages.some(([id]) => id === currentTabId) ? (
+            <ModelDataResults key={currentTabId} results={plsResults} section={currentTabId} constructName={getConstructName} indicatorName={getIndicatorName} forExport={forExport} />
           ) : currentTabId === 'run_details' ? (
             <RunDetails results={plsResults} />
           ) : currentTabId === 'model_fit' ? (
@@ -3816,7 +3826,8 @@ const ModelEditor = () => {
         analysisOnly={activeResultTab.startsWith('analysis_')}
         analysisTitle={standaloneAnalysisTitles[activeCalculation]}
         analysisSections={standaloneAnalysisSections(activeCalculation, analysisResultsMap[activeCalculation])}
-        hasBootstrap={!!(plsResults?.bootstrap || plsResults?.significance)}
+        bootstrapPages={bootstrapPages}
+        modelDataPages={modelDataPages}
         hasModeration={!plsResults?.is_mga && moderationSections(plsResults?.moderation, plsResults).length > 0}
         moderationSections={moderationSections(plsResults?.moderation, plsResults)}
       />

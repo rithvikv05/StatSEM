@@ -21,12 +21,15 @@ export function createHtmlReport({ metadata, sections, logo, diagram }: HtmlRepo
     const group = section.group || 'Results';
     if (!index.has(group)) index.set(group, []);
     index.get(group)!.push(`<a href="#${id}">${escape(section.title)}</a>`);
+    const headings = section.headerRows?.length
+      ? section.headerRows.map(row => `<tr>${row.map(cell => `<th scope="${cell.columns > 1 ? 'colgroup' : 'col'}"${cell.columns > 1 ? ` colspan="${cell.columns}"` : ''}${cell.rows > 1 ? ` rowspan="${cell.rows}"` : ''}>${escape(cell.text)}</th>`).join('')}</tr>`).join('')
+      : `<tr>${section.headers.map(header => `<th scope="col">${escape(header)}</th>`).join('')}</tr>`;
     return `<article class="result" id="${id}" aria-labelledby="${id}-title">
       <header class="table-header"><div><p class="number">Table ${number + 1}</p><h2 id="${id}-title">${escape(section.title)}</h2></div>
       <button class="command" type="button" data-csv>Download CSV</button></header>
       ${section.subtitle ? `<p class="note">${escape(section.subtitle)}</p>` : ''}
       <div class="table-scroll" role="region" aria-labelledby="${id}-title" tabindex="0"><table>
-      <thead><tr>${section.headers.map(header => `<th scope="col">${escape(header)}</th>`).join('')}</tr></thead>
+      <thead>${headings}</thead>
       <tbody>${section.rows.map(row => `<tr>${row.map(cell => `<td${isDisplayedNumber(cell) ? ' class="numeric"' : ''}>${escape(cell)}</td>`).join('')}</tr>`).join('')}</tbody>
       </table></div></article>`;
   }).join('');

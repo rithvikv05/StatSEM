@@ -221,7 +221,7 @@ export const MicomPanel: React.FC<MicomPanelProps> = ({ report, selectedTab }) =
                     <td>{renderBool(row.compositional)}</td>
                     <td>{renderBool(row.equalMean)}</td>
                     <td>{renderBool(row.equalVariance)}</td>
-                    <td style={{ fontFamily: 'var(--font-sans)', whiteSpace: 'normal' }}>
+                    <td className="results-text-cell" style={{ fontFamily: 'var(--font-sans)', whiteSpace: 'normal' }}>
                       <span className={`sig-badge ${verdictClass}`}>{row.verdict}</span>
                       <div style={{ fontSize: '11px', color: 'var(--color-text-muted)', marginTop: '4px' }}>
                         {row.explanation}
@@ -250,7 +250,7 @@ export const MicomPanel: React.FC<MicomPanelProps> = ({ report, selectedTab }) =
                 <tr>
                   <th>Configural Check</th>
                   <th style={{ width: '90px' }}>Result</th>
-                  <th style={{ textAlign: 'left' }}>Details</th>
+                  <th className="results-text-cell" style={{ textAlign: 'left' }}>Details</th>
                 </tr>
               </thead>
               <tbody>

@@ -55,6 +55,7 @@ export const BootstrapModal: React.FC<BootstrapModalProps> = ({
   const [randomSeed, setRandomSeed] = useState(false);
   const [parallel, setParallel] = useState(true);
   const [mode, setMode] = useState<'basic' | 'complete'>('complete');
+  const [saveSamples, setSaveSamples] = useState(false);
   const [ciMethod, setCiMethod] = useState<'percentile' | 'bias_corrected' | 'bca' | 'studentized'>('percentile');
   const [studentizedResamples, setStudentizedResamples] = useState(50);
   const [alpha, setAlpha] = useState(0.05);
@@ -196,6 +197,7 @@ export const BootstrapModal: React.FC<BootstrapModalProps> = ({
         seed: randomSeed ? crypto.getRandomValues(new Uint32Array(1))[0] : seed,
         parallel,
         mode,
+        include_raw_samples: saveSamples,
         ci_method: ciMethod,
         studentized_resamples: studentizedResamples,
         significance_level: alpha,
@@ -417,6 +419,10 @@ export const BootstrapModal: React.FC<BootstrapModalProps> = ({
                     <Checkbox id="boot-parallel" checked={parallel} onChange={setParallel} />
                     <label htmlFor="boot-parallel">Parallel processing</label>
                   </div>
+                  <div className="calculation-check">
+                    <Checkbox id="boot-save-samples" checked={saveSamples} onChange={setSaveSamples} />
+                    <label htmlFor="boot-save-samples">Keep individual resample estimates</label>
+                  </div>
 
                   <label className="modal__field" style={{ marginBottom: 0 }}>
                     <span className="modal__label">Amount of results</span>
@@ -426,7 +432,7 @@ export const BootstrapModal: React.FC<BootstrapModalProps> = ({
                       onChange={e => setMode(e.target.value as 'basic' | 'complete')}
                     >
                       <option value="complete">Complete</option>
-                      <option value="basic">Most important (Basic)</option>
+                      <option value="basic">Core estimates</option>
                     </select>
                   </label>
 

@@ -719,6 +719,7 @@ export const api = {
     spec?: ModelSpec,
     options?: {
       n_boot?: number;
+      include_raw_samples?: boolean;
       consistent?: boolean;
       seed?: number;
       mode?: 'basic' | 'complete';
@@ -745,7 +746,8 @@ export const api = {
           project_path: projectPath,
           spec: spec || undefined,
           n_boot: options?.n_boot || 500,
-          include_raw_samples: false,
+          include_raw_samples: options?.include_raw_samples ?? false,
+          include_histograms: true,
           consistent: options?.consistent ?? false,
           seed: options?.seed !== undefined ? options.seed : 42,
           mode: options?.mode,

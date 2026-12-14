@@ -1007,44 +1007,19 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
 
     return (
       <div className="results-content-pane">
-        <div style={{ marginBottom: 20 }}>
-          <h3 style={{ margin: '0 0 4px', fontSize: 18, fontWeight: 600, color: 'var(--color-text-primary)' }}>
-            PLSpredict: Out-of-Sample Predictive Power
-          </h3>
-          <p style={{ margin: 0, fontSize: 13, color: 'var(--color-text-muted)' }}>
-            Evaluated via k-fold cross-validation and compared against the benchmark Linear Model (Shmueli et al., 2019).
-          </p>
-        </div>
-
-        {/* Verdict Badge */}
-        <div style={{
-          backgroundColor: '#eff6ff',
-          border: '1px solid #bfdbfe',
-          borderRadius: 10,
-          padding: '16px 20px',
-          marginBottom: 24,
-        }}>
-          <span style={{ fontSize: 12, color: '#1e40af', fontWeight: 600, textTransform: 'uppercase' }}>
-            Overall Model Predictive Power
-          </span>
-          <div style={{ fontSize: 22, fontWeight: 700, color: '#1e40af', marginTop: 2 }}>
-            {powerClassification ?? 'Not provided'}
-          </div>
-          <p style={{ margin: '4px 0 0', fontSize: 12, color: '#1e3a8a' }}>
-            {interpretation || 'Compare prediction errors with the linear-model benchmark below.'}
-          </p>
-        </div>
-
-        {/* Prediction Metrics Table */}
-        <div style={{ border: '1px solid var(--color-border-subtle)', borderRadius: 8, overflowX: 'auto' }}>
-          <table className="results-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+        {(powerClassification || interpretation) && <p className="results-table-note">
+          Overall predictive performance: <strong>{powerClassification ?? 'Not classified'}</strong>
+          {interpretation ? ` · ${interpretation}` : ''}
+        </p>}
+        <div className="scientific-table-wrap" role="region" aria-label="Prediction errors" tabIndex={0}>
+          <table className="scientific-table" aria-label="PLS and linear-model prediction errors" data-report-title="Prediction errors">
             <thead>
-              <tr style={{ backgroundColor: 'var(--color-bg-surface)', borderBottom: '1px solid var(--color-border-subtle)', textAlign: 'left' }}>
-                <th style={{ padding: '10px 14px', fontSize: 12, fontWeight: 600 }}>Indicator</th>
-                <th style={{ padding: '10px 14px', fontSize: 12, fontWeight: 600 }}>PLS-SEM RMSE</th>
-                <th style={{ padding: '10px 14px', fontSize: 12, fontWeight: 600 }}>LM RMSE</th>
-                <th style={{ padding: '10px 14px', fontSize: 12, fontWeight: 600 }}>Q²_predict</th>
-                <th style={{ padding: '10px 14px', fontSize: 12, fontWeight: 600 }}>Outperforms LM?</th>
+              <tr>
+                <th scope="col">Indicator</th>
+                <th scope="col">PLS RMSE</th>
+                <th scope="col">Linear-model RMSE</th>
+                <th scope="col"><i>Q</i><sup>2</sup> predict</th>
+                <th scope="col">Lower error than benchmark</th>
               </tr>
             </thead>
             <tbody>
@@ -1055,32 +1030,20 @@ export const AdvancedResultPanels: React.FC<AdvancedResultPanelsProps> = ({
 
                 return (
                   <tr key={idx}>
-                    <td style={{ padding: '10px 14px', fontWeight: 600 }}>{row.indicator || row.name}</td>
-                    <td style={{ padding: '10px 14px', fontWeight: 600, color: 'var(--color-accent)' }}>{fmt(plsRmse)}</td>
-                    <td style={{ padding: '10px 14px' }}>{fmt(lmRmse)}</td>
-                    <td style={{ padding: '10px 14px', color: (row.q2_predict ?? 0) > 0 ? '#16a34a' : '#dc2626' }}>{fmt(row.q2_predict)}</td>
-                    <td style={{ padding: '10px 14px' }}>
-                      <span style={{
-                        padding: '3px 8px',
-                        borderRadius: 6,
-                        fontSize: 11,
-                        fontWeight: 600,
-                        backgroundColor: outperforms == null ? 'var(--color-bg-raised)' : outperforms ? '#dcfce7' : '#fee2e2',
-                        color: outperforms == null ? 'var(--color-text-muted)' : outperforms ? '#166534' : '#991b1b',
-                      }}>
-                        {outperforms == null ? '—' : outperforms ? '✓ Yes (Lower error)' : 'No (LM better)'}
-                      </span>
-                    </td>
+                    <td>{row.indicator || row.name}</td>
+                    <td>{fmt(plsRmse)}</td>
+                    <td>{fmt(lmRmse)}</td>
+                    <td>{fmt(row.q2_predict)}</td>
+                    <td>{outperforms == null ? '—' : outperforms ? 'Yes' : 'No'}</td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
         </div>
-        {analysisData.cvpat && <div style={{ marginTop: 24 }}>
-          <h3>Predictive ability test</h3>
-          <p className="results-empty-note">Squared prediction loss; negative differences favor PLS. One-sided p-values use paired case-level bootstrap standard errors. Predictions use direct antecedent scores; the linear benchmark uses exogenous indicators.</p>
-          <table className="results-table"><thead><tr><th>Scope</th><th>Benchmark</th><th>PLS loss</th><th>Benchmark loss</th><th>Difference</th><th>p-value</th></tr></thead><tbody>
+        {analysisData.cvpat && <div className="scientific-table-wrap" role="region" aria-label="Predictive ability comparison" tabIndex={0}>
+          <p className="results-table-note">Squared prediction loss; negative differences favor PLS. The one-sided test compares paired case-level losses.</p>
+          <table className="scientific-table" aria-label="CVPAT predictive ability comparison" data-report-title="Predictive ability comparison"><thead><tr><th scope="col">Scope</th><th scope="col">Benchmark</th><th scope="col">PLS loss</th><th scope="col">Benchmark loss</th><th scope="col">Difference</th><th scope="col">One-sided <i>p</i> value</th></tr></thead><tbody>
             {[{ construct: 'Overall', ...analysisData.cvpat.overall }, ...(analysisData.cvpat.constructs || [])].flatMap((scope: any) => [
               { label: 'Indicator mean', data: scope.versus_indicator_mean }, { label: 'Linear model', data: scope.versus_linear_model },
             ].filter(item => item.data).map(item => <tr key={`${scope.construct}-${item.label}`}><td>{scope.construct}</td><td>{item.label}</td><td>{fmt(item.data.mean_pls_loss)}</td><td>{fmt(item.data.mean_benchmark_loss)}</td><td>{fmt(item.data.mean_difference)}</td><td>{fmtP(item.data.p_one_sided)}</td></tr>))}

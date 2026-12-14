@@ -36,6 +36,28 @@ fn get(params: &Parameters, key: &str) -> f64 {
         .map_or(0.0, |(_, v)| *v)
 }
 
+fn report_diagnostic(key: &str) -> bool {
+    ["construct_corr:", "predictor_vif:", "indicator_vif:"]
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
+}
+
+fn report_histogram(values: &[f64]) -> Value {
+    let min = values.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let bins = if min == max { 1 } else { 24 };
+    let scale = min.abs().max(max.abs()).max(f64::MIN_POSITIVE);
+    let (lower, upper) = (min / scale, max / scale);
+    let mut counts = vec![0; bins];
+    for &value in values {
+        let index = if bins == 1 { 0 } else {
+            (((value / scale - lower) / (upper - lower) * bins as f64) as usize).min(bins - 1)
+        };
+        counts[index] += 1;
+    }
+    json!({"min": min, "max": max, "counts": counts})
+}
+
 pub fn extract(result: &Value, spec: &Value, mode: &str) -> Result<Parameters, String> {
     let original_model = model::parse(spec)?;
     let copula_spec = crate::copula::parameter_spec(spec);
@@ -166,9 +188,6 @@ pub fn extract(result: &Value, spec: &Value, mode: &str) -> Result<Parameters, S
             }
         }
     }
-    if mode == "basic" {
-        return Ok(params);
-    }
     for effect in result["effects_decomposition"]["specific_indirect"]
         .as_array()
         .into_iter()
@@ -181,6 +200,9 @@ pub fn extract(result: &Value, spec: &Value, mode: &str) -> Result<Parameters, S
                 effect["effect"].as_f64().unwrap_or(0.0),
             );
         }
+    }
+    if mode == "basic" {
+        return Ok(params);
     }
     for id in &ids {
         if let Some(value) = result["structural"]["r_squared"][*id].as_f64() {
@@ -224,6 +246,28 @@ pub fn extract(result: &Value, spec: &Value, mode: &str) -> Result<Parameters, S
             }
         }
     }
+    for (i, &from) in ids.iter().enumerate() {
+        for &to in &ids[i + 1..] {
+            if let Some(value) = result["construct_correlations"][from][to]
+                .as_f64()
+                .or_else(|| result["measurement"]["construct_correlations"][from][to].as_f64())
+            {
+                params.push((format!("construct_corr:{from}<->{to}"), value));
+            }
+        }
+    }
+    for (prefix, matrix) in [
+        ("predictor_vif", &result["structural"]["inner_vif"]),
+        ("indicator_vif", &result["measurement"]["outer_vif"]),
+    ] {
+        for (target, predictors) in matrix.as_object().into_iter().flatten() {
+            for (predictor, value) in predictors.as_object().into_iter().flatten() {
+                if let Some(value) = value.as_f64() {
+                    params.push((format!("{prefix}:{predictor}->{target}"), value));
+                }
+            }
+        }
+    }
     Ok(params)
 }
 
@@ -249,6 +293,7 @@ pub struct Options {
     pub alpha: Option<f64>,
     pub model_settings: Value,
     pub include_raw_samples: bool,
+    pub include_histograms: bool,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -272,6 +317,7 @@ impl Default for Options {
             alpha: None,
             model_settings: Value::Null,
             include_raw_samples: true,
+            include_histograms: false,
         }
     }
 }
@@ -378,6 +424,7 @@ pub fn run_with_control(
     let seeds = rng::seed_sequence(&entropy, options.n_boot);
     let next = AtomicUsize::new(0);
     let parameter_indices: HashMap<&str, usize> = original.iter().enumerate().map(|(i, (key, _))| (key.as_str(), i)).collect();
+    let optional_parameters: Vec<bool> = original.iter().map(|(key, _)| report_diagnostic(key)).collect();
     let encode = |params: Parameters| {
         // JSON numeric results are finite; NaN marks an absent parameter.
         let mut values = vec![f64::NAN; original.len()];
@@ -454,7 +501,7 @@ pub fn run_with_control(
                     })
                     // A sample missing any requested parameter cannot be paired safely
                     // with the other samples in downstream MGA or inference.
-                    .filter(|(params, _)| params.iter().all(|value| value.is_finite()));
+                    .filter(|(params, _)| params.iter().zip(&optional_parameters).all(|(value, optional)| *optional || value.is_finite()));
 
                     local_batch.push((i, sample));
                     if local_batch.len() >= 32 {
@@ -497,7 +544,7 @@ pub fn run_with_control(
     let mut distributions: Vec<Vec<f64>> = (0..names.len()).map(|_| Vec::with_capacity(sample_pairs.len())).collect();
     for (sample, _) in &sample_pairs {
         for (distribution, value) in distributions.iter_mut().zip(sample) {
-            distribution.push(*value);
+            if value.is_finite() { distribution.push(*value); }
         }
     }
     let mut jack = Vec::<Parameters>::new();
@@ -521,13 +568,26 @@ pub fn run_with_control(
     }
     let mut parameters = Map::new();
     let mut samples_dict = Map::new();
+    let mut histograms = Map::new();
     for (index, (key, original_value)) in original.iter().enumerate() {
         let original_value = *original_value;
         let distribution = &distributions[index];
         if options.include_raw_samples {
-            samples_dict.insert(key.clone(), json!(distribution));
+            let samples = if distribution.len() == sample_pairs.len() {
+                json!(distribution)
+            } else {
+                json!(sample_pairs.iter().map(|(sample, _)| sample[index]).collect::<Vec<_>>())
+            };
+            samples_dict.insert(key.clone(), samples);
         }
+        let optional = optional_parameters[index];
+        if optional && distribution.len() < 2 { continue; }
         if distribution.len() < 2 { return Err(format!("Fewer than two bootstrap estimates are available for {key}")); }
+        if options.include_histograms && ["path:", "total_indirect:", "specific_indirect:", "total_effect:", "weight:"]
+            .iter().any(|prefix| key.starts_with(prefix))
+        {
+            histograms.insert(key.clone(), report_histogram(distribution));
+        }
         let se = stats::std(&distribution, None, 1);
         let t = if se > 1e-9 { Some(original_value / se) } else { None };
         let df = if key.starts_with("path:") {
@@ -547,7 +607,7 @@ pub fn run_with_control(
         } else {
             n.saturating_sub(1).max(1)
         };
-        let p = t.map(|t| {
+        let p = t.filter(|_| !optional).map(|t| {
             let statistic = if options.tails == "one" { if options.direction == "negative" { -t } else { t } } else { t.abs() };
             let upper_tail = if options.test_distribution == "t" {
                 inference::student_t_cdf(-statistic, df as f64)
@@ -560,13 +620,14 @@ pub fn run_with_control(
             .iter()
             .filter_map(|sample| sample.iter().find(|(k, _)| k == key).map(|(_, v)| *v))
             .collect();
-        if options.ci_method == "bca" && jackknife.len() != n {
+        if options.ci_method == "bca" && jackknife.len() != n && !optional {
             return Err(format!("The jackknife estimate is missing for {key}; BCa intervals could not be calculated"));
         }
         let mut intervals = inference::intervals(
             original_value,
             distribution,
-            if jackknife.is_empty() {
+            if jackknife.len() != n {
+                if options.ci_method == "bca" && optional { continue; }
                 None
             } else {
                 Some(&jackknife)
@@ -601,9 +662,9 @@ pub fn run_with_control(
         } else {
             "ns"
         };
-        parameters.insert(key.clone(),json!({"original":original_value,"n_samples":distribution.len(),"mean":stats::mean(&distribution,None),"se":se,"standard_error":se,"inference_warning":if t.is_none() { Some("Bootstrap standard error is too small for a reliable test statistic") } else { None },
-            "t_stat":t,"t_statistic":t,"p_value":p,"ci_low":chosen[0],"ci_lower":chosen[0],"ci_high":chosen[1],"ci_upper":chosen[1],
-            "confidence_intervals":intervals,"significance":significance,"df":df}));
+        parameters.insert(key.clone(),json!({"original":original_value,"n_samples":distribution.len(),"mean":stats::mean(distribution,None),"se":se,"standard_error":se,"inference_warning":if t.is_none() && !optional { Some("Bootstrap standard error is too small for a reliable test statistic") } else { None },
+            "t_stat":if optional { None } else { t },"t_statistic":if optional { None } else { t },"p_value":if optional { None } else { p },"ci_low":chosen[0],"ci_lower":chosen[0],"ci_high":chosen[1],"ci_upper":chosen[1],
+            "confidence_intervals":intervals,"significance":if optional { "undefined" } else { significance },"df":df}));
     }
     let mut paths = Vec::new();
     for [from, to] in &parsed.paths {
@@ -681,6 +742,9 @@ pub fn run_with_control(
         "test_distribution":options.test_distribution,"significance_level":options.significance_level,"tails":options.tails,"direction":options.direction,"ci_method":options.ci_method,"studentized_resamples":options.studentized_resamples,"seed":options.seed,"consistent":options.consistent},
         "parameters":parameters,"parameter_summary":parameters,"paths":paths,"loadings":loadings,"weights":weights,"indirect_effects":indirect,
         "parameter_names":names});
+    if !histograms.is_empty() {
+        result["histograms"] = Value::Object(histograms);
+    }
     if options.include_raw_samples {
         let matrix: Vec<_> = sample_pairs.into_iter().map(|(estimate, _)| estimate).collect();
         result["samples_matrix"] = json!(matrix);
@@ -713,23 +777,22 @@ fn align(params: &mut Parameters, original: &Parameters, parsed: &model::ParsedM
                 (&b.id, if minus < plus { -1.0 } else { 1.0 })
             })
             .collect();
-        let sign = |id: &str| {
-            signs
-                .iter()
-                .find(|(c, _)| *c == id)
-                .map_or(1.0, |(_, s)| *s)
-        };
         for (key, value) in params {
-            let components: Vec<_> = key.split(':').nth(1).unwrap_or("").split("->").collect();
-            if key.starts_with("loading:") || key.starts_with("weight:") {
-                *value *= sign(components[0]);
-            } else if (key.starts_with("path:")
-                || key.starts_with("total_effect:")
-                || key.starts_with("total_indirect:"))
-                && components.len() > 1
-            {
-                *value *= sign(components[0]) * sign(components[1]);
-            }
+            let Some((kind, ids)) = key.split_once(':') else { continue };
+            let separator = match kind {
+                "construct_corr" => "<->",
+                "specific_indirect" => " -> ",
+                "loading" | "weight" | "path" | "total_effect" | "total_indirect" | "direct_effect" => "->",
+                _ => continue,
+            };
+            // Match complete IDs because generated copula names contain arrows.
+            let source = signs.iter().filter(|(id, _)| ids.strip_prefix(id.as_str()).is_some_and(|rest| rest.starts_with(separator)))
+                .max_by_key(|(id, _)| id.len()).map_or(1.0, |(_, sign)| *sign);
+            let target = if kind == "loading" || kind == "weight" { 1.0 } else {
+                signs.iter().filter(|(id, _)| ids.strip_suffix(id.as_str()).is_some_and(|rest| rest.ends_with(separator)))
+                    .max_by_key(|(id, _)| id.len()).map_or(1.0, |(_, sign)| *sign)
+            };
+            *value *= source * target;
         }
     }
 }

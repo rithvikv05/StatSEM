@@ -37,7 +37,8 @@ import { RunDetails } from '../components/RunDetails';
 import { hasRunDetails } from '../utils/run-details';
 import { ModelFitResults } from '../components/ModelFitResults';
 import { AnalysisRunDetails, StandaloneAnalysisResults, standaloneAnalysisTitles, standaloneAnalysisSections, standaloneAnalysisSectionIndex } from '../components/StandaloneAnalysisResults';
-import { BootstrapInference } from '../components/BootstrapInference';
+import { BootstrapInference, bootstrapResultPages } from '../components/BootstrapInference';
+import { ModelDataResults, modelDataResultPages, fullTableExportTabs } from '../components/ModelDataResults';
 import { CollinearityResults } from '../components/CollinearityResults';
 import { DiagramExportModal } from '../components/DiagramExportModal';
 import { MgaActiveTableView } from '../mga/MgaActiveTableView';
@@ -670,6 +671,9 @@ export const SnapshotView: React.FC = () => {
   const fmtP = (val: any, decimals: number = decimalDigits): string =>
     formatPValue(val, decimals, decimalSystem);
 
+  const bootstrapPages = useMemo(() => bootstrapResultPages(results), [results]);
+  const modelDataPages = useMemo(() => modelDataResultPages(results), [results]);
+
   const reportTabDetails = useMemo(() => {
     if (analysisSnapshot?.id) {
       const title = activeResultTab === 'analysis_run_details' ? 'Run details' : standaloneAnalysisSections(analysisSnapshot.id, analysisSnapshot.data)[standaloneAnalysisSectionIndex(activeResultTab)] || standaloneAnalysisTitles[analysisSnapshot.id] || 'Analysis';
@@ -678,6 +682,8 @@ export const SnapshotView: React.FC = () => {
     if (activeResultTab.startsWith('moderation::')) {
       return { title: moderationSections(results?.moderation, results).find(item => item.id === activeResultTab)?.label || 'Moderation effects', badge: 'Moderation' };
     }
+    const supplemental = [...bootstrapPages, ...modelDataPages].find(([id]) => id === activeResultTab);
+    if (supplemental && !results?.is_mga) return { title: supplemental[1], badge: '' };
     if (results?.is_mga) {
       const [baseTab, subKey] = activeResultTab.includes('__')
         ? activeResultTab.split('__')
@@ -726,7 +732,7 @@ export const SnapshotView: React.FC = () => {
       case 'bootstrap_significance':
         return { title: 'Structural paths', badge: 'Bootstrap inference' };
       case 'bootstrap_loadings':
-        return { title: 'Outer loadings', badge: 'Bootstrap inference' };
+        return { title: 'Indicator loadings', badge: 'Bootstrap inference' };
       case 'collinearity_inner':
       case 'collinearity_outer':
         return { title: tab === 'collinearity_outer' ? 'Outer model collinearity' : 'Inner model collinearity', badge: 'VIF' };
@@ -794,10 +800,7 @@ export const SnapshotView: React.FC = () => {
           badge: 'Y (standardized)',
         };
       case 'model_fit':
-        return {
-          title: 'Model fit (SRMR)',
-          badge: 'SRMR',
-        };
+        return { title: 'Model fit', badge: '' };
       case 'convergent_validity_redundancy':
         return {
           title: 'Convergent validity (redundancy)',
@@ -809,7 +812,7 @@ export const SnapshotView: React.FC = () => {
           badge: 'Results',
         };
     }
-  }, [activeResultTab, results, analysisSnapshot?.id]);
+  }, [activeResultTab, bootstrapPages, modelDataPages, results, analysisSnapshot?.id]);
 
 
   const isInteractionConstruct = (cid: string): boolean => {
@@ -1580,7 +1583,8 @@ export const SnapshotView: React.FC = () => {
         hasHypotheses,
         hasRunDetails: hasRunDetails(results),
         hasRedundancy: !!results?.convergent_validity_redundancy,
-        hasBootstrap: !!(results?.bootstrap || results?.significance),
+        bootstrapPages,
+        modelDataPages,
         hasSpecificIndirect: results?.is_mga ? !!results?.mga_report?.specificIndirectEffects?.length
           : !!(results?.effects_decomposition?.specific_indirect?.length || results?.structural?.specific_indirect?.length),
         isMga: !!results?.is_mga,
@@ -1588,7 +1592,7 @@ export const SnapshotView: React.FC = () => {
         hasModeration: groups.length > 0,
         moderationSections: groups,
       });
-      const paginate = activeResultTab === 'construct_scores'
+      const paginate = activeResultTab === 'construct_scores' || fullTableExportTabs.has(activeResultTab)
         || (analysis?.data?.case_results?.length > 100 && standaloneAnalysisSectionIndex(activeResultTab) === 2);
       const sections = scope === 'current' ? paginate
         ? allResultSections([{ id: 'current', title: reportTabDetails.title, group: reportTabDetails.title,
@@ -1634,11 +1638,14 @@ export const SnapshotView: React.FC = () => {
     const currentTabId = !results?.is_mga && activeResultTab.includes('__') ? activeResultTab.split('__')[0] : activeResultTab;
     return (
       <div className="table-container">
-        <div className={analysisSnapshot ? undefined : 'scientific-table-wrap'}>
+        <div className={analysisSnapshot ? undefined : 'scientific-table-wrap'}
+          tabIndex={!forExport && !analysisSnapshot ? 0 : undefined} role={!analysisSnapshot ? 'region' : undefined}
+          aria-label={!analysisSnapshot ? reportTabDetails.title : undefined}>
           {analysisSnapshot ? (
             activeResultTab === 'analysis_run_details' ? <div className="scientific-table-wrap"><AnalysisRunDetails id={analysisSnapshot.id} data={analysisSnapshot.data} /></div> : <StandaloneAnalysisResults id={analysisSnapshot.id} data={analysisSnapshot.data} section={standaloneAnalysisSectionIndex(activeResultTab)} forExport={forExport} />
           ) : results?.is_mga && results?.mga_report ? (
             <MgaActiveTableView
+              key={activeResultTab}
               report={results.mga_report}
               activeTab={activeResultTab}
             />
@@ -1654,8 +1661,10 @@ export const SnapshotView: React.FC = () => {
             <SpecificIndirectResults results={results} />
           ) : currentTabId === 'run_details' ? (
             <RunDetails results={results} />
-          ) : ['bootstrap_paths', 'bootstrap_significance', 'bootstrap_loadings'].includes(currentTabId) ? (
-            <BootstrapInference results={results} section={currentTabId === 'bootstrap_loadings' ? 'loadings' : 'paths'} constructName={getConstructName} indicatorName={getIndicatorName} />
+          ) : currentTabId.startsWith('bootstrap_') ? (
+            <BootstrapInference key={currentTabId} results={results} section={currentTabId} constructName={getConstructName} indicatorName={getIndicatorName} forExport={forExport} />
+          ) : modelDataPages.some(([id]) => id === currentTabId) ? (
+            <ModelDataResults key={currentTabId} results={results} section={currentTabId} constructName={getConstructName} indicatorName={getIndicatorName} forExport={forExport} />
           ) : currentTabId === 'path_coefficients' ? (
             getTableMode('path_coefficients') === 'matrix' ? (
               <table className="scientific-table">
@@ -2523,7 +2532,8 @@ export const SnapshotView: React.FC = () => {
                 activeTab={activeResultTab}
                 onSelect={setActiveResultTab}
                 hasRedundancy={!!results?.convergent_validity_redundancy}
-                hasBootstrap={!!(results?.significance || results?.bootstrap)}
+                bootstrapPages={bootstrapPages}
+                modelDataPages={modelDataPages}
                 hasHypotheses={hasHypotheses}
                 hasRunDetails={analysisSnapshot ? true : hasRunDetails(results)}
                 hasSpecificIndirect={results?.is_mga ? !!(results?.mga_report?.specificIndirectEffects?.length) : !!(results?.effects_decomposition?.specific_indirect?.length || results?.structural?.specific_indirect?.length)}

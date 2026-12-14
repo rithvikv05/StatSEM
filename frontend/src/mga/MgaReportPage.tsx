@@ -6,6 +6,7 @@ import type { MgaReport, PermutationReport } from './types';
 import { mgaApi } from './mgaApi';
 import { PermutationResultView } from './PermutationResultView';
 import { MgaResultView } from './MgaResultView';
+import { extractTableData } from '../utils/tableExport';
 
 export const MgaReportPage: React.FC = () => {
   const {
@@ -61,17 +62,9 @@ export const MgaReportPage: React.FC = () => {
   const handleExportCsv = () => {
     const table = document.querySelector('.mga-matrix, .scientific-table, table');
     if (!table) return;
-    let csv = '';
-    table.querySelectorAll('tr').forEach(r => {
-      const cells = r.querySelectorAll('th, td');
-      const rowVals: string[] = [];
-      cells.forEach(c => {
-        let text = c.textContent?.trim() || '';
-        if (text.includes(',') || text.includes('"')) text = `"${text.replace(/"/g, '""')}"`;
-        rowVals.push(text);
-      });
-      csv += rowVals.join(',') + '\n';
-    });
+    const { headers, rows } = extractTableData(table as HTMLElement);
+    const csv = [headers, ...rows].map(row => row.map(text =>
+      /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -88,9 +81,8 @@ export const MgaReportPage: React.FC = () => {
       const { default: ExcelJS } = await import('exceljs');
       const workbook = new ExcelJS.Workbook();
       const sheet = workbook.addWorksheet('MGA Results');
-      table.querySelectorAll('tr').forEach(row => {
-        sheet.addRow(Array.from(row.querySelectorAll('th, td'), cell => cell.textContent?.trim() || ''));
-      });
+      const { headers, rows } = extractTableData(table as HTMLElement);
+      sheet.addRows([headers, ...rows]);
       const bytes = await workbook.xlsx.writeBuffer();
       const url = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
       const link = document.createElement('a');

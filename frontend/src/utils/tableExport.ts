@@ -1,3 +1,4 @@
+import { csvCell } from './reportGenerator';
 import ExcelJS from 'exceljs';
 import { isDisplayedNumber } from './number-format';
 import type { ReportSectionData } from './reportGenerator';
@@ -245,16 +246,10 @@ export function exportTableToCsv(
   const csvContent = rows
     .map(row =>
       row
-        .map(cell => {
-          let txt = cell;
-          if (txt.includes(',') || txt.includes('"') || txt.includes('\n')) {
-            txt = `"${txt.replace(/"/g, '""')}"`;
-          }
-          return txt;
-        })
+        .map(cell => csvCell(cell))
         .join(',')
     )
-    .join('\n');
+    .join('\r\n');
 
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);

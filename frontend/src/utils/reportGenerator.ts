@@ -1110,7 +1110,8 @@ function resultFileName(config: ReportConfig, extension: string) {
   return `${reportFileStem(config.modelName)}_${reportFileStem(config.reportTitle || 'Results report')}.${extension}`;
 }
 
-function csvCell(value: string | number) {
+/** CSV cell with quoting and spreadsheet formula-injection protection. */
+export function csvCell(value: string | number) {
   let text = String(value ?? '');
   if (/^\s*[=+@-]/.test(text) && !/^\s*[-+]?\d+(?:[.,]\d+)?%?\s*$/.test(text)) text = `'${text}`;
   return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;

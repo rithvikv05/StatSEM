@@ -39,7 +39,7 @@ import { MgaActiveTableView } from '../mga/MgaActiveTableView';
 import { createMgaPlsResults, getMgaCanvasResultForMode } from '../mga/mgaToCanvas';
 import { getGroupRows } from '../mga/groupUtils';
 import type { ParsedDataset } from '../utils/dataset-parser';
-import { parseDatasetFile, processData } from '../utils/dataset-parser';
+import { importDatasetFromDisk, processData } from '../utils/dataset-parser';
 import { api, type ValidationResponse } from '../utils/api';
 import { formatNumber, formatPValue, normalizeDecimalDigits } from '../utils/number-format';
 import { makeResultIndicatorNames } from '../utils/result-indicator-names';
@@ -408,7 +408,6 @@ const ModelEditor = () => {
   const [collapsedCategories, setCollapsedCategories] = useState<Set<string>>(new Set());
   const [selectedVarNames, setSelectedVarNames] = useState<Set<string>>(new Set());
   const [lastSelectedVar, setLastSelectedVar] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const calcDropdownRef = useRef<HTMLDivElement>(null);
   const autoSaveTimerRef = useRef<any>(null);
   const [isRulesDrawerOpen, setIsRulesDrawerOpen] = useState(false);
@@ -757,13 +756,16 @@ const ModelEditor = () => {
     }
   };
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handlePickDataset = async () => {
+    if (!activeStudy?.path) {
+      alert('Save this study before importing data.');
+      return;
+    }
     try {
       setIsImporting(true);
-      const parsed = await parseDatasetFile(file);
-      await handleImportComplete(parsed);
+      const parsed = await importDatasetFromDisk(activeStudy.path);
+      if (!parsed) return;
+      await handleImportComplete(parsed, true);
       if (effectiveStudyId) {
         openTab({
           type: 'dataset',
@@ -773,15 +775,14 @@ const ModelEditor = () => {
           workspaceId: activeWorkspaceId,
         });
       }
-    } catch (err) {
-      alert("Error importing file: " + err);
+    } catch (err: any) {
+      alert('Error importing file: ' + (err?.message || err));
     } finally {
       setIsImporting(false);
-      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
-  const handleImportComplete = async (dataset: ParsedDataset) => {
+  const handleImportComplete = async (dataset: ParsedDataset, alreadySaved = false) => {
     const dsId = dataset.id || `ds_${Date.now()}`;
     const newDs = { ...dataset, id: dsId };
     setActiveDataset(newDs);
@@ -795,8 +796,10 @@ const ModelEditor = () => {
       }
       if (activeStudy?.path) {
         try {
-          const headers = newDs.variables.map(v => v.name);
-          await api.saveProjectDataJson(activeStudy.path, newDs.filename, headers, newDs.rows, undefined, undefined, dsId);
+          if (!alreadySaved) {
+            const headers = newDs.variables.map(v => v.name);
+            await api.saveProjectDataJson(activeStudy.path, newDs.filename, headers, newDs.rows, undefined, undefined, dsId);
+          }
           // Also save model spec with dataset_id
           const spec = exportModelSpec();
           spec.dataset_id = dsId;
@@ -3317,7 +3320,7 @@ const ModelEditor = () => {
                 className="canvas-dataset-dropdown__add-btn"
                 onClick={() => {
                   setIsDatasetMenuOpen(false);
-                  fileInputRef.current?.click();
+                  void handlePickDataset();
                 }}
               >
                 <span className="material-symbols-outlined" style={{ fontSize: '16px' }}>add</span>
@@ -3421,7 +3424,7 @@ const ModelEditor = () => {
 
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() => void handlePickDataset()}
                 disabled={isImporting}
                 className="var-sidebar__insert-btn"
                 style={{ marginTop: '4px' }}
@@ -3432,13 +3435,6 @@ const ModelEditor = () => {
             </div>
           </div>
         )}
-        <input
-          type="file"
-          accept=".csv,.txt,.xlsx,.xls,.sav"
-          ref={fileInputRef}
-          onChange={handleFileUpload}
-          style={{ display: 'none' }}
-        />
       </aside>
       {/* ─── Center Canvas Area ─── */}
       <main

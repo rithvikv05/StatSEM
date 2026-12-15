@@ -874,6 +874,22 @@ export const api = {
     }
   },
 
+  async importDatasetFile(projectPath: string, filePath: string, sheet?: string): Promise<{
+    id?: string; name?: string; columns?: string[]; rows?: any[][]; sheets?: string[]; warnings?: string[]; error?: string;
+  }> {
+    try {
+      const res = await fetch(`${API_BASE}/project/import-dataset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_path: projectPath, file_path: filePath, sheet }),
+      });
+      const data = await res.json();
+      return res.ok ? data : { error: data.error || `Server error (${res.status})` };
+    } catch (err: any) {
+      return { error: err?.message || 'Failed to import the data file' };
+    }
+  },
+
   async loadStudyCatalog(projectPath: string): Promise<{
     study?: { name?: string; description?: string; study_type?: string; created_at?: string };
     models?: Array<{ id: string; name: string; type: string; dataset_id?: string | null; cataloged: boolean }>;

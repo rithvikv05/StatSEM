@@ -7,7 +7,7 @@ import WorkspaceModal from '../components/WorkspaceModal';
 import StudyModal from '../components/StudyModal';
 import StudyWorkspaceDropdown from '../components/StudyWorkspaceDropdown';
 import InputDialog from '../components/InputDialog';
-import { parseDatasetFile } from '../utils/dataset-parser';
+import { importDatasetFromDisk } from '../utils/dataset-parser';
 import type { ParsedDataset } from '../utils/dataset-parser';
 import { api } from '../utils/api';
 import { mgaApi } from '../mga/mgaApi';
@@ -230,8 +230,6 @@ const Dashboard = () => {
     setEditingModelId(null);
   };
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const [importingStudyId, setImportingStudyId] = useState<string | null>(null);
 
   // Inline workspace title renaming
   const [isEditingTitle, setIsEditingTitle] = useState(false);
@@ -256,43 +254,21 @@ const Dashboard = () => {
     setIsEditingTitle(false);
   };
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handlePickDataset = async (studyId: string) => {
+    const study = studies.find((s) => s.id === studyId);
+    if (!study?.path) {
+      alert('Save this study before importing data.');
+      return;
+    }
     try {
-      const parsed = await parseDatasetFile(file);
-      if (importingStudyId) {
-        await handleImportComplete(parsed);
-        openTab({
-          type: 'dataset',
-          title: parsed.filename,
-          studyId: importingStudyId,
-          workspaceId: activeWorkspaceId,
-        });
-      }
-    } catch (err) {
-      alert("Error importing file: " + err);
-    } finally {
-      if (fileInputRef.current) fileInputRef.current.value = '';
+      const parsed = await importDatasetFromDisk(study.path);
+      if (!parsed) return;
+      addStudyDataset(studyId, parsed); // already saved in the study by the engine
+      touchStudy(studyId);
+      openTab({ type: 'dataset', title: parsed.filename, studyId, workspaceId: activeWorkspaceId });
+    } catch (err: any) {
+      alert('Error importing file: ' + (err?.message || err));
     }
-  };
-
-  const handleImportComplete = async (dataset: ParsedDataset) => {
-    if (!importingStudyId) return;
-    const dsId = dataset.id || `ds_${Date.now()}`;
-    const newDs = { ...dataset, id: dsId };
-    addStudyDataset(importingStudyId, newDs);
-    touchStudy(importingStudyId);
-    const study = studies.find((s) => s.id === importingStudyId);
-    if (study?.path) {
-      try {
-        const headers = dataset.variables.map((v) => v.name);
-        await api.saveProjectDataJson(study.path, dataset.filename, headers, dataset.rows, undefined, undefined, dsId);
-      } catch (err) {
-        console.warn('Failed to save dataset to project in Dashboard:', err);
-      }
-    }
-    setImportingStudyId(null);
   };
 
   const handleExportProject = async (study: Study) => {
@@ -768,7 +744,7 @@ const Dashboard = () => {
                                   icon: 'create_new_folder',
                                   action: () => handleCreateStudy(),
                                 },
-                                { id: 'import-dataset', label: 'Import Dataset', icon: 'upload_file', action: () => { setImportingStudyId(study.id); fileInputRef.current?.click(); } },
+                                { id: 'import-dataset', label: 'Import Dataset', icon: 'upload_file', action: () => { void handlePickDataset(study.id); } },
                                 { 
                                   id: 'rename', 
                                   label: 'Rename Study', 
@@ -857,7 +833,7 @@ const Dashboard = () => {
                           )}
                           {!study.isArchived && isEmpty && (
                             <div className="study-row__actions" onClick={(e) => e.stopPropagation()}>
-                              <button className="study-action-btn" type="button" onClick={(e) => { e.stopPropagation(); setImportingStudyId(study.id); fileInputRef.current?.click(); }}>
+                              <button className="study-action-btn" type="button" onClick={(e) => { e.stopPropagation(); void handlePickDataset(study.id); }}>
                                 <span className="material-symbols-outlined">upload_file</span>
                                 <span>Import Dataset</span>
                               </button>
@@ -1229,7 +1205,7 @@ const Dashboard = () => {
                               </div>
                             ))}
                             <div style={{display: 'flex', gap: '8px', margin: '8px 0 8px 26px', alignItems: 'center'}}>
-                              <button className="study-action-btn" type="button" onClick={(e) => { e.stopPropagation(); setImportingStudyId(study.id); fileInputRef.current?.click(); }}>
+                              <button className="study-action-btn" type="button" onClick={(e) => { e.stopPropagation(); void handlePickDataset(study.id); }}>
                                 <span className="material-symbols-outlined">upload_file</span>
                                 <span>Import Dataset</span>
                               </button>
@@ -1272,13 +1248,6 @@ const Dashboard = () => {
           </div>
         </main>
       </div>
-      <input 
-        type="file" 
-        ref={fileInputRef} 
-        onChange={handleFileUpload} 
-        style={{ display: 'none' }} 
-        accept=".csv,.xlsx,.xls,.sav"
-      />
 
       <WorkspaceModal isOpen={isWorkspaceModalOpen} onClose={() => setIsWorkspaceModalOpen(false)} />
       <StudyModal 

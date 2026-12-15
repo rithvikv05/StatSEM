@@ -194,7 +194,9 @@ fn handle(mut stream: TcpStream, session: &Session) -> Result<(), String> {
         }
     };
     let (path, query) = split_target(&target);
-    let result = route(&method, path, &query, body);
+    // A bug in one analysis must not leave the app waiting on a dead connection.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| route(&method, path, &query, body)))
+        .unwrap_or_else(|_| Err("The calculation stopped unexpectedly. Please report this problem.".into()));
     let (status, value) = match result {
         Ok(value) => (200, value),
         Err(error) => (400, json!({"error":error})),
@@ -461,6 +463,7 @@ fn route(
         }
         ("GET", "/project/metadata") => project(&body, query)?.metadata(),
         ("GET", "/project/catalog") => project(&body, query)?.catalog(),
+        ("POST", "/project/import-dataset") => import_dataset(&body, query),
         ("POST", "/project/catalog") => {
             let models = body["models"].as_array().ok_or("models are required")?;
             project(&body, query)?.save_catalog(&body["study"], models)
@@ -832,6 +835,26 @@ fn delete_archived_project(query: &HashMap<String, String>, body: &Value) -> Res
     ws["modified_at"] = json!(now());
     save_workspace(&folder, &ws)?;
     Ok(json!({"status":"deleted","workspace":ws}))
+}
+/// Reads a data file from disk in the engine and saves it into the study.
+fn import_dataset(body: &Value, query: &HashMap<String, String>) -> Result<Value, String> {
+    let file = resolved_text_path(body, query, "file_path", "file_path is required")?;
+    let store = project(body, query)?;
+    let data = crate::dataset_import::read(&file, text(body, query, "sheet").as_deref())?;
+    let name = text(body, query, "dataset_name")
+        .filter(|n| !n.trim().is_empty())
+        .or_else(|| file.file_name().and_then(|n| n.to_str()).map(str::to_owned))
+        .unwrap_or_else(|| "Imported data".into());
+    let id = format!("ds_{}", uuid::Uuid::new_v4().simple());
+    store.save_dataset(Dataset {
+        id: Some(id.clone()),
+        name: name.clone(),
+        columns: data.columns.clone(),
+        rows: data.rows.clone(),
+        kind: "imported".into(),
+        ..Default::default()
+    })?;
+    Ok(json!({"status":"success","id":id,"name":name,"columns":data.columns,"rows":data.rows,"sheets":data.sheets,"warnings":data.warnings}))
 }
 fn default_workspaces_folder() -> Result<PathBuf, String> {
     Ok(canonicalize_or_normalize(&user_home_dir()?).join("StatSEM").join("Workspaces"))

@@ -1,4 +1,3 @@
-declare module 'sav-reader';
 declare module '*/utils/model-canvas' {
   const content: any;
   export default content;

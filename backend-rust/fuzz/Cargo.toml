@@ -1,0 +1,39 @@
+[package]
+name = "statsem-engine-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+statsem-engine = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "import_spss"
+path = "fuzz_targets/import_spss.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "import_delimited"
+path = "fuzz_targets/import_delimited.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "import_spreadsheet"
+path = "fuzz_targets/import_spreadsheet.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "study_archive"
+path = "fuzz_targets/study_archive.rs"
+test = false
+doc = false

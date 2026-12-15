@@ -1,3 +1,4 @@
+import { csvCell } from '../utils/reportGenerator';
 import React, { useEffect, useState, useRef } from 'react';
 import { Download } from 'lucide-react';
 import AppSidebar from '../components/AppSidebar';
@@ -63,8 +64,7 @@ export const MgaReportPage: React.FC = () => {
     const table = document.querySelector('.mga-matrix, .scientific-table, table');
     if (!table) return;
     const { headers, rows } = extractTableData(table as HTMLElement);
-    const csv = [headers, ...rows].map(row => row.map(text =>
-      /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text).join(',')).join('\n');
+    const csv = [headers, ...rows].map(row => row.map(csvCell).join(',')).join('\r\n');
     const blob = new Blob([csv], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

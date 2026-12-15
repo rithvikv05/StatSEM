@@ -104,6 +104,9 @@ impl Connection {
         if status != 0 {
             return Err(connection.error());
         }
+        // Study files can come from other people: never run SQL functions that a
+        // file's own schema (views, triggers, defaults) asks for.
+        connection.execute("PRAGMA trusted_schema=OFF", &[])?;
         Ok(connection)
     }
     fn error(&self) -> String {

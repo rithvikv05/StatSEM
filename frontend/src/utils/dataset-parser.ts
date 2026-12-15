@@ -1,7 +1,3 @@
-import Papa from 'papaparse';
-import ExcelJS from 'exceljs';
-import { SavBufferReader as SavReader } from 'sav-reader';
-import { Buffer } from 'buffer';
 import type { DataGroup } from '../mga/types';
 
 export interface ParsedVariable {
@@ -182,72 +178,25 @@ export function processData(
   };
 }
 
-export async function parseDatasetFile(file: File): Promise<ParsedDataset> {
-  return new Promise((resolve, reject) => {
-    const name = file.name.toLowerCase();
-    
-    if (name.endsWith('.csv') || name.endsWith('.txt')) {
-      Papa.parse(file, {
-        skipEmptyLines: 'greedy',
-        complete: (results) => {
-          if (!results.data || results.data.length === 0) return reject("Empty file");
-          const headers = results.data[0] as string[];
-          const rows = results.data.slice(1) as any[][];
-          resolve(processData(file.name, headers, rows));
-        },
-        error: (err) => reject(err)
-      });
-    } else if (name.endsWith('.xlsx') || name.endsWith('.xls')) {
-      const reader = new FileReader();
-      reader.onload = async (e) => {
-        try {
-          const buffer = e.target?.result as ArrayBuffer;
-          const workbook = new ExcelJS.Workbook();
-          await workbook.xlsx.load(buffer);
-          const firstSheet = workbook.worksheets[0];
-          if (!firstSheet) return reject('Empty Excel file');
-          const json: any[][] = [];
-          firstSheet.eachRow({ includeEmpty: false }, (row) => {
-            json.push((row.values as any[]).slice(1)); // row.values is 1-indexed
-          });
-          if (json.length === 0) return reject('Empty Excel file');
-          const headers = json[0].map((h: any) => String(h ?? ''));
-          const rows = json.slice(1);
-          resolve(processData(file.name, headers, rows));
-        } catch (err) {
-          reject(err);
-        }
-      };
-      reader.onerror = (err) => reject(err);
-      reader.readAsArrayBuffer(file);
-    } else if (name.endsWith('.sav')) {
-      try {
-        const reader = new FileReader();
-        reader.onload = async (e) => {
-          try {
-             const buffer = Buffer.from(e.target?.result as ArrayBuffer);
-             const sav = new SavReader();
-             await sav.open(buffer);
-             const metadata = sav.meta;
-             const headers = metadata.sysvars.map((v: any) => v.name);
-             
-             const rows: any[][] = [];
-             let row;
-             while ((row = await sav.readRecord())) {
-                rows.push(headers.map(h => row[h]));
-             }
-             resolve(processData(file.name, headers, rows));
-          } catch(err) {
-             console.error(err);
-             reject("Could not parse .sav file. Ensure it is a valid SPSS file or convert it to CSV.");
-          }
-        };
-        reader.readAsArrayBuffer(file);
-      } catch (err) {
-        reject(err);
-      }
-    } else {
-      reject("Unsupported file format.");
-    }
+/**
+ * Lets the user pick a data file and imports it in the engine, which reads
+ * CSV/TXT, Excel and SPSS files with size limits and saves the result into the
+ * study. Returns null if the user cancels.
+ */
+export async function importDatasetFromDisk(projectPath: string): Promise<ParsedDataset | null> {
+  const { open } = await import('@tauri-apps/plugin-dialog');
+  const selected = await open({
+    multiple: false,
+    directory: false,
+    title: 'Import Dataset',
+    filters: [{ name: 'Data files', extensions: ['csv', 'txt', 'tsv', 'xlsx', 'xlsm', 'xls', 'xlsb', 'ods', 'sav', 'zsav'] }],
   });
+  if (!selected || typeof selected !== 'string') return null;
+  const { api } = await import('./api');
+  const res = await api.importDatasetFile(projectPath, selected);
+  if (res.error || !res.columns || !res.rows || !res.id) throw new Error(res.error || 'The file could not be imported');
+  if (res.warnings?.length) alert(res.warnings.join('\n'));
+  const parsed = processData(res.name || 'Imported data', res.columns, res.rows);
+  parsed.id = res.id;
+  return parsed;
 }

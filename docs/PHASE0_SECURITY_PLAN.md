@@ -127,7 +127,10 @@ Each item lists the change, then the acceptance test. Items are ordered by risk 
 4. License inventory of dependencies and bundled assets (fonts, icons) for commercial distribution.
 - **Accept:** zero unresolved high/critical advisories; license report saved in `docs/`.
 
-### P0-10 · Release build hardening (Windows first)
+### P0-10 · Release build hardening (Windows first) — ✅ done 15 Dec (signing deferred by owner)
+
+> Implemented: SQLite bundled (no Windows system library or vcpkg step); NSIS installs per user (no admin), WebView2 bootstrapper silent; CI keeps the Windows NSIS and Linux .deb installers as downloadable artifacts for manual testing and runs cargo-deny; bundle ships only the frontend build and the engine sidecar (`externalBin`), never `gpower/`, `report/` or samples. Engine tests run on Windows in CI. **Remaining (needs a Windows machine):** install/uninstall on clean Windows 10 and 11, SmartScreen behaviour without signing, OneDrive folders.
+
 1. **Windows (primary beta target):** build the MSI/NSIS installer on Windows; per-user install; WebView2 bootstrapper strategy chosen; sidecar spawned without a console window; Windows path handling tested (drive letters, `\\?\` and UNC paths, reserved names `CON/NUL/...`, case-insensitive comparisons, OneDrive-synced folders); Windows Defender/SmartScreen behaviour checked. Authenticode code signing **deferred** (owner decision) — beta testers will see a SmartScreen warning; document this.
 2. macOS: Developer ID signing + notarization **deferred** (owner decision, no Apple account yet).
 2. Release profile: `panic` behavior reviewed, debug symbols stripped, `overflow-checks` considered for numeric code.

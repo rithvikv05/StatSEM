@@ -427,6 +427,9 @@ fn check_xls_extent(bytes: &[u8]) -> Result<(), String> {
             0x0203 | 0x027E | 0x00FD | 0x0204 | 0x0205 | 0x0201 | 0x0006 | 0x00D6 | 0x00BD | 0x00BE => {
                 let (Some(row), Some(first)) = (u16_at(0), u16_at(2)) else { continue };
                 let last = if matches!(kind, 0x00BD | 0x00BE) { u16_at(len.saturating_sub(2)).unwrap_or(first) } else { first };
+                // .xls (BIFF5/BIFF8) sheets have at most 256 columns; anything wider is
+                // corrupt and would make the reader allocate a huge empty grid.
+                if first > 255 || last > 255 { return Err(damaged()); }
                 for col in [first, last] {
                     min = (min.0.min(row), min.1.min(col));
                     max = (max.0.max(row), max.1.max(col));

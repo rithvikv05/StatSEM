@@ -1,17 +1,18 @@
 import type { StructuralAnalysis } from './model-families';
 import type { Hypotheses, Hypothesis } from './hypotheses';
-import { getCachedTokenString } from './license';
 import { invoke } from '@tauri-apps/api/core';
 import { DEFAULT_DECIMAL_DIGITS, normalizeDecimalDigits } from './number-format';
 
-// Tauri supplies the port chosen by the Rust sidecar. Browser-only development
-// can still use a manually started backend on the historical development port.
-let API_BASE = 'http://127.0.0.1:8721';
+// StatSEM runs only inside the Tauri desktop shell. The shell launches the
+// Rust engine on a random loopback port with a per-launch secret token; both
+// are held in memory here and never persisted, logged or exported.
+let API_BASE = '';
+let SESSION_TOKEN = '';
 
 export async function initializeBackend(): Promise<void> {
-  if ('__TAURI_INTERNALS__' in window) {
-    API_BASE = await invoke<string>('backend_url');
-  }
+  const session = await invoke<{ url: string; token: string }>('backend_session');
+  API_BASE = session.url;
+  SESSION_TOKEN = session.token;
 }
 
 export function backendUrl(): string {
@@ -20,20 +21,15 @@ export function backendUrl(): string {
 
 const nativeFetch = window.fetch.bind(window);
 
-async function fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+/** Fetch against the local engine with the session token attached. */
+export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  if (!SESSION_TOKEN) throw new Error('The StatSEM engine is not connected.');
   const headers = new Headers(init?.headers || {});
-  /*
-  try {
-    const token = await getCachedTokenString();
-    if (token && !headers.has('X-License-Token')) {
-      headers.set('X-License-Token', token);
-    }
-  } catch {
-    // Ignore in case Tauri invoke fails or in browser environment
-  }
-  */
+  headers.set('Authorization', `Bearer ${SESSION_TOKEN}`);
   return nativeFetch(input, { ...init, headers });
 }
+
+const fetch = apiFetch;
 
 export interface WorkspaceMetadata {
   name: string;
@@ -134,25 +130,8 @@ export const api = {
   },
   async openExternalUrl(url: string): Promise<void> {
     if (!/^(?:https?:\/\/|mailto:)/i.test(url) || /[\u0000-\u001f\u007f]/.test(url)) return;
-    if ('__TAURI_INTERNALS__' in window) {
-      try {
-        await invoke('open_url', { url });
-        return;
-      } catch (err) {
-        console.warn('Tauri open_url command failed, falling back to HTTP:', err);
-      }
-    }
-    try {
-      const res = await fetch(`${API_BASE}/system/open-url`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url }),
-      });
-      if (res.ok) return;
-    } catch (err) {
-      console.warn('Backend open-url failed, falling back to window location:', err);
-    }
-    window.location.href = url;
+    // Always the system browser; never navigate the app webview to an external page.
+    await invoke('open_url', { url });
   },
 
   async getHealth(): Promise<{ status?: string; backend?: string; home_dir?: string | null } | null> {
@@ -790,27 +769,6 @@ export const api = {
     } catch (err: any) {
       return { error: err?.message || 'Failed to get bootstrap status' };
     }
-  },
-
-  createBootstrapWebSocket(
-    jobId: string,
-    onMessage: (data: any) => void,
-    onError?: (err: any) => void,
-    onClose?: () => void
-  ): WebSocket {
-    const wsUrl = `${API_BASE.replace(/^http/, 'ws')}/ws/bootstrap-progress/${encodeURIComponent(jobId)}`;
-    const ws = new WebSocket(wsUrl);
-    ws.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data);
-        onMessage(data);
-      } catch (e) {
-        console.error('Failed to parse WS message', e);
-      }
-    };
-    if (onError) ws.onerror = onError;
-    if (onClose) ws.onclose = onClose;
-    return ws;
   },
 
   async loadHypotheses(projectPath: string, modelId: string): Promise<Hypotheses> {

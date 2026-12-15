@@ -9,6 +9,14 @@ use tauri::{AppHandle, Manager};
 struct BackendProcess {
     child: Child,
     url: String,
+    /// Per-launch secret required by every backend request. Never logged.
+    token: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct BackendSession {
+    url: String,
+    token: String,
 }
 
 static BACKEND_CHILD: Mutex<Option<BackendProcess>> = Mutex::new(None);
@@ -73,6 +81,13 @@ pub fn start_backend(app: &AppHandle) -> Result<(), String> {
         .arg("--port")
         .arg("0")
         .stdout(Stdio::piped());
+    // `tauri dev` serves the UI from the Vite dev server; release builds never
+    // let the backend accept that origin.
+    if cfg!(debug_assertions) {
+        cmd.env("STATSEM_ALLOW_DEV_ORIGIN", "1");
+    } else {
+        cmd.env_remove("STATSEM_ALLOW_DEV_ORIGIN");
+    }
 
     // Keep backend working directory outside `src-tauri/` so `tauri dev`
     // file watchers cannot be triggered by sidecar working-directory writes.
@@ -101,20 +116,17 @@ pub fn start_backend(app: &AppHandle) -> Result<(), String> {
     });
 
     let address = receiver.recv_timeout(Duration::from_secs(8));
-    let url = match address {
-        Ok(Ok(line)) => line
-            .trim()
-            .strip_prefix("STATSEM_READY ")
-            .filter(|url| url.starts_with("http://127.0.0.1:"))
-            .map(str::to_owned)
-            .ok_or_else(|| format!("Unexpected backend startup response: {line:?}")),
+    let ready = match address {
+        Ok(Ok(line)) => parse_ready_line(&line)
+            .ok_or_else(|| "Unexpected backend startup response".to_string()),
         Ok(Err(error)) => Err(format!("Backend startup failed: {error}")),
         Err(_) => Err("Backend did not become ready within eight seconds".into()),
     };
-    match url {
-        Ok(url) => {
+    match ready {
+        Ok((url, token)) => {
             log::info!("Rust backend PID {} ready at {}", child.id(), url);
-            *BACKEND_CHILD.lock().map_err(|e| e.to_string())? = Some(BackendProcess { child, url });
+            *BACKEND_CHILD.lock().map_err(|e| e.to_string())? =
+                Some(BackendProcess { child, url, token });
             Ok(())
         }
         Err(error) => {
@@ -125,8 +137,20 @@ pub fn start_backend(app: &AppHandle) -> Result<(), String> {
     }
 }
 
+/// Parses `STATSEM_READY http://127.0.0.1:<port> <token>`.
+fn parse_ready_line(line: &str) -> Option<(String, String)> {
+    let mut parts = line.trim().strip_prefix("STATSEM_READY ")?.split(' ');
+    let url = parts.next()?;
+    let token = parts.next()?;
+    let port_ok = url
+        .strip_prefix("http://127.0.0.1:")
+        .is_some_and(|port| port.parse::<u16>().is_ok_and(|p| p != 0));
+    let token_ok = token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit());
+    (port_ok && token_ok && parts.next().is_none()).then(|| (url.to_owned(), token.to_owned()))
+}
+
 #[tauri::command]
-pub fn backend_url() -> Result<String, String> {
+pub fn backend_session() -> Result<BackendSession, String> {
     let mut process = BACKEND_CHILD.lock().map_err(|e| e.to_string())?;
     let backend = process.as_mut().ok_or("Rust backend is not running")?;
     if backend
@@ -137,7 +161,26 @@ pub fn backend_url() -> Result<String, String> {
     {
         return Err("Rust backend has stopped".into());
     }
-    Ok(backend.url.clone())
+    Ok(BackendSession { url: backend.url.clone(), token: backend.token.clone() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_ready_line;
+
+    #[test]
+    fn ready_line_requires_loopback_url_and_hex_token() {
+        let token = "a".repeat(64);
+        assert_eq!(
+            parse_ready_line(&format!("STATSEM_READY http://127.0.0.1:5123 {token}\n")),
+            Some(("http://127.0.0.1:5123".into(), token.clone()))
+        );
+        assert!(parse_ready_line("STATSEM_READY http://127.0.0.1:5123").is_none());
+        assert!(parse_ready_line(&format!("STATSEM_READY http://evil:5123 {token}")).is_none());
+        assert!(parse_ready_line(&format!("STATSEM_READY http://127.0.0.1:0 {token}")).is_none());
+        assert!(parse_ready_line("STATSEM_READY http://127.0.0.1:5123 short").is_none());
+        assert!(parse_ready_line(&format!("STATSEM_READY http://127.0.0.1:5123 {token} extra")).is_none());
+    }
 }
 
 pub fn stop_backend() {

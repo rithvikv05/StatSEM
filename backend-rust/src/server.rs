@@ -1,5 +1,7 @@
 //! Local HTTP compatibility server for the existing desktop frontend.
-//! It deliberately binds only to loopback and has no remote authentication role.
+//! It binds only to loopback. Every request must carry the per-launch session
+//! token that is generated here and handed to the desktop shell over the
+//! private stdout pipe, so other local processes and web pages cannot use it.
 use crate::{
     bootstrap, pipeline, power,
     project_store::{
@@ -42,16 +44,23 @@ pub fn serve(host: &str, port: u16) -> Result<(), String> {
     }
     let listener = TcpListener::bind((host, port)).map_err(|e| e.to_string())?;
     let bound_port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    println!("STATSEM_READY http://127.0.0.1:{bound_port}");
+    let session = Arc::new(Session {
+        token: new_session_token(),
+        port: bound_port,
+        allow_dev_origin: std::env::var("STATSEM_ALLOW_DEV_ORIGIN").is_ok_and(|v| v == "1"),
+    });
+    // The token travels only over the parent's stdout pipe: never argv, files or logs.
+    println!("STATSEM_READY http://127.0.0.1:{bound_port} {}", session.token);
     std::io::stdout().flush().map_err(|e| e.to_string())?;
     for stream in listener.incoming().flatten() {
         // Dataset imports and analyses may take appreciably longer than a UI
         // request. Handle each loopback connection independently so a slow
         // calculation can never freeze workspace navigation.
+        let session = Arc::clone(&session);
         thread::spawn(move || {
             let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(30)));
             let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(30)));
-            let _ = handle(stream);
+            let _ = handle(stream, &session);
         });
     }
     Ok(())
@@ -60,10 +69,36 @@ const MAX_HTTP_LINE: u64 = 32 * 1024;
 const MAX_HTTP_HEADERS: usize = 64 * 1024;
 const MAX_HTTP_BODY: usize = 256 * 1024 * 1024;
 
-fn trusted_origin(origin: &str) -> bool {
-    matches!(origin,
-        "http://localhost:5185" | "http://127.0.0.1:5185" | "tauri://localhost"
-        | "http://tauri.localhost" | "https://tauri.localhost")
+struct Session {
+    token: String,
+    port: u16,
+    /// Set by the desktop shell only for `tauri dev`, which serves the UI from Vite.
+    allow_dev_origin: bool,
+}
+
+/// 244 bits from the operating system CSPRNG (UUID v4 uses `getrandom`).
+fn new_session_token() -> String {
+    format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+}
+
+fn trusted_origin(origin: &str, session: &Session) -> bool {
+    matches!(origin, "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost")
+        || (session.allow_dev_origin
+            && matches!(origin, "http://localhost:5185" | "http://127.0.0.1:5185"))
+}
+
+/// Rejects DNS-rebinding requests whose Host is not this loopback listener.
+fn trusted_host(host: &str, session: &Session) -> bool {
+    let port = session.port.to_string();
+    host.rsplit_once(':').is_some_and(|(name, p)| {
+        p == port && matches!(name, "127.0.0.1" | "localhost")
+    })
+}
+
+/// Constant-time comparison so response timing does not reveal token prefixes.
+fn token_matches(supplied: &str, expected: &str) -> bool {
+    let (a, b) = (supplied.as_bytes(), expected.as_bytes());
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 fn reject_http(stream: &mut TcpStream, status: &str, message: &str) -> Result<(), String> {
@@ -72,7 +107,7 @@ fn reject_http(stream: &mut TcpStream, status: &str, message: &str) -> Result<()
         .map_err(|error| error.to_string())
 }
 
-fn handle(mut stream: TcpStream) -> Result<(), String> {
+fn handle(mut stream: TcpStream, session: &Session) -> Result<(), String> {
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
     let mut line = String::new();
     (&mut reader).take(MAX_HTTP_LINE).read_line(&mut line).map_err(|e| e.to_string())?;
@@ -84,6 +119,8 @@ fn handle(mut stream: TcpStream) -> Result<(), String> {
     let target = parts.next().unwrap_or("/").to_string();
     let mut length = None;
     let mut origin = None;
+    let mut host = None;
+    let mut authorization = None;
     let mut header_bytes = 0;
     loop {
         line.clear();
@@ -107,12 +144,37 @@ fn handle(mut stream: TcpStream) -> Result<(), String> {
             } else if name.eq_ignore_ascii_case("transfer-encoding") {
                 return reject_http(&mut stream, "400 Bad Request", "Transfer encoding is not supported");
             } else if name.eq_ignore_ascii_case("origin") {
-                if origin.is_some() || !trusted_origin(value.trim()) {
+                if origin.is_some() || !trusted_origin(value.trim(), session) {
                     return reject_http(&mut stream, "403 Forbidden", "Origin is not permitted");
                 }
                 origin = Some(value.trim().to_owned());
+            } else if name.eq_ignore_ascii_case("host") {
+                if host.is_some() {
+                    return reject_http(&mut stream, "400 Bad Request", "Duplicate host");
+                }
+                host = Some(value.trim().to_owned());
+            } else if name.eq_ignore_ascii_case("authorization") {
+                if authorization.is_some() {
+                    return reject_http(&mut stream, "400 Bad Request", "Duplicate authorization");
+                }
+                authorization = Some(value.trim().to_owned());
             }
         }
+    }
+    if !host.as_deref().is_some_and(|h| trusted_host(h, session)) {
+        return reject_http(&mut stream, "403 Forbidden", "Host is not permitted");
+    }
+    // Browsers send CORS preflight without credentials; answer it without
+    // running any route. Every other method needs the session token.
+    if method == "OPTIONS" {
+        return write_response(&mut stream, 204, &[], origin.as_deref());
+    }
+    let authorized = authorization
+        .as_deref()
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .is_some_and(|token| token_matches(token, &session.token));
+    if !authorized {
+        return reject_http(&mut stream, "401 Unauthorized", "Missing or invalid session token");
     }
     let length = length.unwrap_or(0);
     if length > MAX_HTTP_BODY {
@@ -126,8 +188,10 @@ fn handle(mut stream: TcpStream) -> Result<(), String> {
     let body = if raw.is_empty() {
         json!({})
     } else {
-        serde_json::from_slice(&raw)
-            .unwrap_or_else(|_| json!({"_raw":String::from_utf8_lossy(&raw)}))
+        match serde_json::from_slice(&raw) {
+            Ok(value) => value,
+            Err(_) => return reject_http(&mut stream, "400 Bad Request", "Request body is not valid JSON"),
+        }
     };
     let (path, query) = split_target(&target);
     let result = route(&method, path, &query, body);
@@ -136,7 +200,12 @@ fn handle(mut stream: TcpStream) -> Result<(), String> {
         Err(error) => (400, json!({"error":error})),
     };
     let response = serde_json::to_vec(&value).map_err(|e| e.to_string())?;
-    write!(stream,"HTTP/1.1 {} {}\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Headers: Content-Type, X-License-Token\r\nAccess-Control-Allow-Methods: GET, POST, PATCH, OPTIONS\r\nContent-Length: {}\r\nConnection: close\r\n",status,if status==200{"OK"}else{"Bad Request"},response.len()).map_err(|e|e.to_string())?;
+    write_response(&mut stream, status, &response, origin.as_deref())
+}
+
+fn write_response(stream: &mut TcpStream, status: u16, response: &[u8], origin: Option<&str>) -> Result<(), String> {
+    let reason = match status { 200 => "OK", 204 => "No Content", _ => "Bad Request" };
+    write!(stream,"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nAccess-Control-Allow-Methods: GET, POST, PATCH, OPTIONS\r\nAccess-Control-Max-Age: 600\r\nContent-Length: {}\r\nConnection: close\r\n",response.len()).map_err(|e|e.to_string())?;
     if let Some(origin) = origin {
         write!(
             stream,
@@ -145,7 +214,7 @@ fn handle(mut stream: TcpStream) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     }
     write!(stream, "\r\n").map_err(|e| e.to_string())?;
-    stream.write_all(&response).map_err(|e| e.to_string())?;
+    stream.write_all(response).map_err(|e| e.to_string())?;
     Ok(())
 }
 fn split_target(target: &str) -> (&str, HashMap<String, String>) {
@@ -520,11 +589,6 @@ fn route(
         ("POST", "/power/calculate") => power_route(&body),
         ("POST", "/power/plan") => power::analyze(&body),
         ("POST", "/dataset/statistics") => crate::dataset_statistics::calculate(&body),
-        ("POST", "/system/open-url") => {
-            let url = text(&body, query, "url").ok_or("url parameter required")?;
-            crate::external_url::open_external(&url)?;
-            Ok(json!({"status": "success"}))
-        }
         ("GET", "/power/table") => Ok(
             json!({"status":"success","results":power::table(query.get("alpha").and_then(|v|v.parse().ok()).unwrap_or(0.05),query.get("target_power").and_then(|v|v.parse().ok()).unwrap_or(0.8))?}),
         ),
@@ -1267,26 +1331,96 @@ fn analysis(path: &str, body: &Value, query: &HashMap<String, String>) -> Result
 mod tests {
     use super::*;
 
+    fn raw_call(allow_dev_origin: bool, request: impl FnOnce(u16, &str) -> String) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let session = Session { token: new_session_token(), port, allow_dev_origin };
+        let text = request(port, &session.token);
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        let worker = thread::spawn(move || handle(listener.accept().unwrap().0, &session).unwrap());
+        client.write_all(text.as_bytes()).unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        worker.join().unwrap();
+        response
+    }
+
+    /// `extra` headers on an authorized GET /health with a correct Host.
+    fn call(extra: &str) -> String {
+        raw_call(false, |port, token| format!(
+            "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\n{extra}\r\n"))
+    }
+
     #[test]
     fn loopback_requests_enforce_browser_origin_and_body_limits() {
-        let call = |headers: &str| {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-            client.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
-            let worker = thread::spawn(move || handle(listener.accept().unwrap().0).unwrap());
-            write!(client, "GET /health HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n").unwrap();
-            client.shutdown(std::net::Shutdown::Write).unwrap();
-            let mut response = String::new();
-            client.read_to_string(&mut response).unwrap();
-            worker.join().unwrap();
-            response
-        };
         let trusted = call("Origin: http://tauri.localhost\r\n");
         assert!(trusted.starts_with("HTTP/1.1 200"));
         assert!(trusted.contains("Access-Control-Allow-Origin: http://tauri.localhost"));
+        assert!(call("Origin: tauri://localhost\r\n").starts_with("HTTP/1.1 200"));
         assert!(call("Origin: https://example.invalid\r\n").starts_with("HTTP/1.1 403"));
         assert!(call(&format!("Content-Length: {}\r\n", MAX_HTTP_BODY + 1)).starts_with("HTTP/1.1 413"));
         assert!(call("Content-Length: 0\r\nContent-Length: 0\r\n").starts_with("HTTP/1.1 400"));
+    }
+
+    #[test]
+    fn session_token_is_required_and_compared_exactly() {
+        let no_token = raw_call(false, |port, _| format!("GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"));
+        assert!(no_token.starts_with("HTTP/1.1 401"), "{no_token}");
+        let wrong = raw_call(false, |port, token| {
+            let mut bad = token.to_owned();
+            bad.replace_range(0..1, if bad.starts_with('0') { "1" } else { "0" });
+            format!("GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {bad}\r\n\r\n")
+        });
+        assert!(wrong.starts_with("HTTP/1.1 401"));
+        let prefix = raw_call(false, |port, token| format!(
+            "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {}\r\n\r\n", &token[..10]));
+        assert!(prefix.starts_with("HTTP/1.1 401"));
+        let no_cors_get = raw_call(false, |port, _| format!(
+            "GET /project/datasets?path=/tmp/x HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"));
+        assert!(no_cors_get.starts_with("HTTP/1.1 401"));
+        assert!(call("Authorization: Bearer x\r\n").starts_with("HTTP/1.1 400"), "duplicate authorization");
+        assert_ne!(new_session_token(), new_session_token());
+        assert_eq!(new_session_token().len(), 64);
+    }
+
+    #[test]
+    fn host_header_must_name_this_loopback_listener() {
+        let with_host = |host: String| raw_call(false, move |_, token| format!(
+            "GET /health HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\n\r\n"));
+        assert!(raw_call(false, |port, token| format!(
+            "GET /health HTTP/1.1\r\nHost: localhost:{port}\r\nAuthorization: Bearer {token}\r\n\r\n")).starts_with("HTTP/1.1 200"));
+        assert!(with_host("evil.example:80".into()).starts_with("HTTP/1.1 403"));
+        assert!(with_host("127.0.0.1".into()).starts_with("HTTP/1.1 403"));
+        assert!(with_host("127.0.0.1:1".into()).starts_with("HTTP/1.1 403"));
+        let no_host = raw_call(false, |_, token| format!("GET /health HTTP/1.1\r\nAuthorization: Bearer {token}\r\n\r\n"));
+        assert!(no_host.starts_with("HTTP/1.1 403"));
+    }
+
+    #[test]
+    fn preflight_needs_no_token_but_runs_no_route() {
+        let preflight = raw_call(false, |port, _| format!(
+            "OPTIONS /workspace/create HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://tauri.localhost\r\n\r\n"));
+        assert!(preflight.starts_with("HTTP/1.1 204"));
+        assert!(preflight.contains("Access-Control-Allow-Headers: Content-Type, Authorization"));
+        assert!(!preflight.contains("X-License-Token"));
+    }
+
+    #[test]
+    fn dev_origin_only_when_shell_enables_it() {
+        let dev = |allow| raw_call(allow, |port, token| format!(
+            "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nOrigin: http://localhost:5185\r\n\r\n"));
+        assert!(dev(false).starts_with("HTTP/1.1 403"));
+        assert!(dev(true).starts_with("HTTP/1.1 200"));
+    }
+
+    #[test]
+    fn malformed_json_body_is_rejected() {
+        let response = raw_call(false, |port, token| format!(
+            "POST /power/plan HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Length: 5\r\n\r\n{{bad\n"));
+        assert!(response.starts_with("HTTP/1.1 400"));
+        assert!(response.contains("not valid JSON"));
     }
 
     #[test]

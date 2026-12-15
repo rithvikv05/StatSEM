@@ -61,7 +61,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            backend_runner::backend_url,
+            backend_runner::backend_session,
             desktop_platform,
             open_url,
             // license::get_license_status,

@@ -1,5 +1,4 @@
-import { backendUrl } from '../utils/api';
-import { getCachedTokenString } from '../utils/license';
+import { apiFetch, backendUrl } from '../utils/api';
 import type {
   DataGroup,
   EligibleGroupColumn,
@@ -15,17 +14,7 @@ async function mgaFetch(path: string, init?: RequestInit): Promise<any> {
   if (!headers.has('Content-Type') && init?.method === 'POST') {
     headers.set('Content-Type', 'application/json');
   }
-  /*
-  try {
-    const token = await getCachedTokenString();
-    if (token && !headers.has('X-License-Token')) {
-      headers.set('X-License-Token', token);
-    }
-  } catch {
-    // ignore in browser dev mode
-  }
-  */
-  const res = await window.fetch(`${backendUrl()}${path}`, { ...init, headers });
+  const res = await apiFetch(`${backendUrl()}${path}`, { ...init, headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok && !data.error) {
     return { error: `Server error (${res.status})` };

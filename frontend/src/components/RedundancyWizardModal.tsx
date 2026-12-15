@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Layers, AlertTriangle, CheckCircle, HelpCircle, X, ArrowRight, Play } from 'lucide-react';
 import type { ParsedDataset } from '../utils/dataset-parser';
-import { backendUrl } from '../utils/api';
+import { apiFetch, backendUrl } from '../utils/api';
 
 export interface RedundancyWizardModalProps {
   isOpen: boolean;
@@ -177,7 +177,7 @@ export const RedundancyWizardModal: React.FC<RedundancyWizardModalProps> = ({
         global_item: mapping[t.id],
       }));
 
-      const res = await fetch(`${backendUrl()}/project/create-redundancy-model`, {
+      const res = await apiFetch(`${backendUrl()}/project/create-redundancy-model`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

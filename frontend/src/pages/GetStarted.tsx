@@ -110,7 +110,7 @@ const GetStarted = () => {
 
   const handleOpenWebsite = () => {
     const url = settings?.websiteUrl || 'https://statsem.org';
-    window.open(url, '_blank', 'noopener,noreferrer');
+    void api.openExternalUrl(url);
   };
 
   const handleOpenWorkspace = async () => {

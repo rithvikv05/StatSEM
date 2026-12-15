@@ -87,7 +87,6 @@ export const BootstrapModal: React.FC<BootstrapModalProps> = ({
   const [elapsedSec, setElapsedSec] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const wsRef = useRef<WebSocket | null>(null);
   const pollIntervalRef = useRef<any>(null);
   const hasCompletedRef = useRef<boolean>(false);
 
@@ -134,10 +133,6 @@ export const BootstrapModal: React.FC<BootstrapModalProps> = ({
       setElapsedSec(0);
       setErrorMsg(null);
       hasCompletedRef.current = false;
-      if (wsRef.current) {
-        wsRef.current.close();
-        wsRef.current = null;
-      }
       if (pollIntervalRef.current) {
         clearInterval(pollIntervalRef.current);
         pollIntervalRef.current = null;
@@ -228,10 +223,6 @@ export const BootstrapModal: React.FC<BootstrapModalProps> = ({
           clearInterval(pollIntervalRef.current);
           pollIntervalRef.current = null;
         }
-        if (wsRef.current) {
-          try { wsRef.current.close(); } catch {}
-          wsRef.current = null;
-        }
         setCurrent(data.total || nBoot);
         setPercent(100);
         setElapsedSec(data.elapsed_sec || 0);
@@ -242,40 +233,6 @@ export const BootstrapModal: React.FC<BootstrapModalProps> = ({
         }
       };
 
-      const ws = api.createBootstrapWebSocket(
-        currentJobId,
-        (msg) => {
-          if (msg.type === 'progress') {
-            if (!hasCompletedRef.current) {
-              setCurrent(msg.current);
-              setTotal(msg.total);
-              setPercent(msg.percent);
-              setElapsedSec(msg.elapsed_sec);
-            }
-          } else if (msg.type === 'completed') {
-            markJobCompleted(msg);
-          } else if (msg.type === 'cancelled') {
-            if (pollIntervalRef.current) {
-              clearInterval(pollIntervalRef.current);
-              pollIntervalRef.current = null;
-            }
-            setStage('cancelled');
-          } else if (msg.type === 'failed') {
-            if (pollIntervalRef.current) {
-              clearInterval(pollIntervalRef.current);
-              pollIntervalRef.current = null;
-            }
-            setStage('error');
-            setErrorMsg(msg.error || 'Bootstrapping process encountered an error.');
-          }
-        },
-        (err) => {
-          console.warn('Bootstrap WebSocket error:', err);
-        },
-        () => {}
-      );
-
-      wsRef.current = ws;
 
       if (pollIntervalRef.current) {
         clearInterval(pollIntervalRef.current);
@@ -320,11 +277,6 @@ export const BootstrapModal: React.FC<BootstrapModalProps> = ({
     if (pollIntervalRef.current) {
       clearInterval(pollIntervalRef.current);
       pollIntervalRef.current = null;
-    }
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      try {
-        wsRef.current.send(JSON.stringify({ action: 'cancel' }));
-      } catch {}
     }
     if (jobId) {
       await api.cancelBootstrap(jobId);

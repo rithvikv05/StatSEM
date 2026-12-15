@@ -1,5 +1,5 @@
-//! Dataset file import: CSV/TXT, Excel (`.xlsx`, `.xlsm`, `.xls`, `.xlsb`,
-//! `.ods`) and SPSS (`.sav`, `.zsav`).
+//! Dataset file import: CSV/TXT, Excel (`.xlsx`, `.xlsm`, `.xls`, `.xlsb`)
+//! and SPSS (`.sav`, `.zsav`).
 //!
 //! Files come from users and colleagues, so every reader treats its input as
 //! untrusted: sizes and counts are bounded before allocation, all reads are
@@ -13,7 +13,9 @@ use serde_json::{json, Value};
 use std::{fs, path::Path};
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024 * 1024;
-const MAX_CELLS: usize = 60_000_000;
+const MAX_CELLS: usize = 20_000_000;
+/// Legacy `.xls` sheets are read whole by the spreadsheet library; bound the grid.
+const MAX_XLS_CELLS: usize = 8_000_000;
 const MAX_COLUMNS: usize = 20_000;
 const MAX_CELL_CHARS: usize = 32_767; // Excel's own cell limit
 
@@ -43,7 +45,7 @@ pub fn read_bytes(extension: &str, bytes: &[u8], sheet: Option<&str>) -> Result<
         "csv" | "txt" | "tsv" => read_delimited(bytes),
         // The spreadsheet library can panic on malformed workbooks (found by fuzzing);
         // contain that and report a damaged file instead.
-        "xlsx" | "xlsm" | "xls" | "xlsb" | "ods" => std::panic::catch_unwind(|| read_spreadsheet(std::io::Cursor::new(bytes), sheet))
+        "xlsx" | "xlsm" | "xls" | "xlsb" => std::panic::catch_unwind(|| read_spreadsheet(extension, bytes, sheet))
             .unwrap_or_else(|_| Err("The spreadsheet is damaged or uses an unsupported feature".into())),
         "sav" | "zsav" => read_spss(bytes),
         _ => Err("Unsupported file type. Use CSV, TXT, Excel (.xlsx, .xls) or SPSS (.sav).".into()),
@@ -89,7 +91,7 @@ fn finish(mut data: Imported) -> Result<Imported, String> {
 
 fn guard_cells(rows: usize, columns: usize) -> Result<(), String> {
     if rows.saturating_mul(columns.max(1)) > MAX_CELLS {
-        return Err("The dataset is too large to import (more than 60 million cells)".into());
+        return Err("The dataset is too large to import (more than 20 million cells)".into());
     }
     Ok(())
 }
@@ -242,56 +244,199 @@ fn excel_date(serial: f64, with_time: bool) -> Value {
     }
 }
 
-fn read_spreadsheet<R: std::io::Read + std::io::Seek + Clone>(source: R, sheet: Option<&str>) -> Result<Imported, String> {
-    use calamine::{Data, Reader};
-    let mut workbook = calamine::open_workbook_auto_from_rs(source)
-        .map_err(|e| format!("Could not open the spreadsheet: {e}"))?;
-    let sheets = workbook.sheet_names().to_vec();
-    let name = match sheet {
-        Some(wanted) => sheets.iter().find(|s| s.as_str() == wanted).cloned().ok_or("That sheet is not in the workbook")?,
-        None => sheets.first().cloned().ok_or("The workbook has no sheets")?,
-    };
-    let range = workbook
-        .worksheet_range(&name)
-        .map_err(|e| format!("Could not read sheet \"{name}\": {e}"))?;
-    let (height, width) = range.get_size();
-    guard_cells(height, width)?;
-    let convert = |cell: &Data| -> Value {
-        match cell {
-            Data::Empty | Data::Error(_) => Value::Null,
-            Data::Int(v) => json!(*v as f64),
-            Data::Float(v) if v.is_finite() => json!(v),
-            Data::Float(_) => Value::Null,
-            Data::Bool(v) => json!(if *v { 1.0 } else { 0.0 }),
-            Data::String(s) => text_value(s),
-            Data::DateTime(d) if d.is_datetime() => excel_date(d.as_f64(), true),
-            Data::DateTime(d) => json!(d.as_f64()),
-            Data::DateTimeIso(s) | Data::DurationIso(s) => json!(s),
+/// Cells collected sparsely, then laid out once their bounds are known to fit.
+struct Grid {
+    cells: Vec<(u32, u32, Value)>,
+    min: (u32, u32),
+    max: (u32, u32),
+}
+
+impl Grid {
+    fn new() -> Self {
+        Self { cells: Vec::new(), min: (u32::MAX, u32::MAX), max: (0, 0) }
+    }
+    fn push(&mut self, row: u32, col: u32, value: Value) -> Result<(), String> {
+        if value.is_null() {
+            return Ok(());
+        }
+        if self.cells.len() >= MAX_CELLS {
+            return Err("The dataset is too large to import (more than 20 million cells)".into());
+        }
+        self.min = (self.min.0.min(row), self.min.1.min(col));
+        self.max = (self.max.0.max(row), self.max.1.max(col));
+        self.cells.push((row, col, value));
+        Ok(())
+    }
+    /// Header from the first non-empty row; data rows below it.
+    fn into_table(self, sheet: &str) -> Result<(Vec<String>, Vec<Vec<Value>>), String> {
+        if self.cells.is_empty() {
+            return Err(format!("Sheet \"{sheet}\" is empty"));
+        }
+        let height = (self.max.0 - self.min.0) as usize + 1;
+        let width = (self.max.1 - self.min.1) as usize + 1;
+        if width > MAX_COLUMNS {
+            return Err(format!("The sheet has more than {MAX_COLUMNS} columns"));
+        }
+        guard_cells(height, width)?;
+        let mut rows = vec![Vec::new(); height];
+        for (row, col, value) in self.cells {
+            let line = &mut rows[(row - self.min.0) as usize];
+            if line.is_empty() {
+                line.resize(width, Value::Null);
+            }
+            line[(col - self.min.1) as usize] = value;
+        }
+        let mut rows = rows.into_iter();
+        let header = rows.next().unwrap_or_default();
+        let columns = header
+            .into_iter()
+            .map(|v| match v {
+                Value::String(s) => s,
+                Value::Number(n) => n.to_string(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            })
+            .collect();
+        Ok((columns, rows.collect()))
+    }
+}
+
+fn cell_value(cell: &calamine::DataRef) -> Value {
+    use calamine::DataRef;
+    match cell {
+        DataRef::Empty | DataRef::Error(_) => Value::Null,
+        DataRef::Int(v) => json!(*v as f64),
+        DataRef::Float(v) if v.is_finite() => json!(v),
+        DataRef::Float(_) => Value::Null,
+        DataRef::Bool(v) => json!(if *v { 1.0 } else { 0.0 }),
+        DataRef::String(s) => text_value(s),
+        DataRef::SharedString(s) => text_value(s),
+        DataRef::DateTime(d) if d.is_datetime() => excel_date(d.as_f64(), true),
+        DataRef::DateTime(d) => json!(d.as_f64()),
+        DataRef::DateTimeIso(s) | DataRef::DurationIso(s) => json!(s),
+    }
+}
+
+fn data_value(cell: &calamine::Data) -> Value {
+    use calamine::Data;
+    match cell {
+        Data::Empty | Data::Error(_) => Value::Null,
+        Data::Int(v) => json!(*v as f64),
+        Data::Float(v) if v.is_finite() => json!(v),
+        Data::Float(_) => Value::Null,
+        Data::Bool(v) => json!(if *v { 1.0 } else { 0.0 }),
+        Data::String(s) => text_value(s),
+        Data::DateTime(d) if d.is_datetime() => excel_date(d.as_f64(), true),
+        Data::DateTime(d) => json!(d.as_f64()),
+        Data::DateTimeIso(s) | Data::DurationIso(s) => json!(s),
+    }
+}
+
+fn pick_sheet(sheets: &[String], wanted: Option<&str>) -> Result<String, String> {
+    match wanted {
+        Some(name) => sheets.iter().find(|s| s.as_str() == name).cloned().ok_or_else(|| "That sheet is not in the workbook".to_string()),
+        None => sheets.first().cloned().ok_or_else(|| "The workbook has no sheets".to_string()),
+    }
+}
+
+/// `.xlsx`/`.xlsb` cells are streamed, so a sheet with far-apart cells never
+/// allocates the empty grid between them; `.xls` is pre-scanned for its extent.
+fn read_spreadsheet(extension: &str, bytes: &[u8], sheet: Option<&str>) -> Result<Imported, String> {
+    use calamine::Reader;
+    let open_error = |e: &dyn std::fmt::Display| format!("Could not open the spreadsheet: {e}");
+    let source = std::io::Cursor::new(bytes);
+    let (sheets, name, grid) = match extension {
+        "xlsx" | "xlsm" => {
+            let mut book = calamine::Xlsx::new(source).map_err(|e| open_error(&e))?;
+            let sheets = book.sheet_names().to_vec();
+            let name = pick_sheet(&sheets, sheet)?;
+            let mut grid = Grid::new();
+            let mut cells = book.worksheet_cells_reader(&name).map_err(|e| open_error(&e))?;
+            while let Some(cell) = cells.next_cell().map_err(|e| open_error(&e))? {
+                let (row, col) = cell.get_position();
+                grid.push(row, col, cell_value(cell.get_value()))?;
+            }
+            drop(cells);
+            (sheets, name, grid)
+        }
+        "xlsb" => {
+            let mut book = calamine::Xlsb::new(source).map_err(|e| open_error(&e))?;
+            let sheets = book.sheet_names().to_vec();
+            let name = pick_sheet(&sheets, sheet)?;
+            let mut grid = Grid::new();
+            let mut cells = book.worksheet_cells_reader(&name).map_err(|e| open_error(&e))?;
+            while let Some(cell) = cells.next_cell().map_err(|e| open_error(&e))? {
+                let (row, col) = cell.get_position();
+                grid.push(row, col, cell_value(cell.get_value()))?;
+            }
+            drop(cells);
+            (sheets, name, grid)
+        }
+        _ => {
+            check_xls_extent(bytes)?;
+            let mut book = calamine::Xls::new(source).map_err(|e| open_error(&e))?;
+            let sheets = book.sheet_names().to_vec();
+            let name = pick_sheet(&sheets, sheet)?;
+            let range = book.worksheet_range(&name).map_err(|e| format!("Could not read sheet \"{name}\": {e}"))?;
+            let mut grid = Grid::new();
+            let (top, left) = range.start().unwrap_or((0, 0));
+            for (r, row) in range.rows().enumerate() {
+                for (c, cell) in row.iter().enumerate() {
+                    let value = data_value(cell);
+                    grid.push(top + r as u32, left + c as u32, value)?;
+                }
+            }
+            (sheets, name, grid)
         }
     };
-    let mut rows = range.rows();
-    let header = loop {
-        match rows.next() {
-            Some(row) if row.iter().any(|c| !matches!(c, Data::Empty)) => break row,
-            Some(_) => continue,
-            None => return Err(format!("Sheet \"{name}\" is empty")),
-        }
-    };
-    let columns = header
-        .iter()
-        .map(|c| match convert(c) {
-            Value::String(s) => s,
-            Value::Number(n) => n.to_string(),
-            Value::Null => String::new(),
-            other => other.to_string(),
-        })
-        .collect();
-    let rows = rows.map(|row| row.iter().map(convert).collect()).collect();
+    let (columns, rows) = grid.into_table(&name)?;
     let mut warnings = Vec::new();
     if sheets.len() > 1 && sheet.is_none() {
         warnings.push(format!("The workbook has {} sheets; the first sheet, \"{name}\", was imported.", sheets.len()));
     }
     Ok(Imported { columns, rows, sheets, warnings })
+}
+
+/// Reads the cell coordinates in a legacy `.xls` workbook stream and rejects
+/// sheets whose extent would make the spreadsheet library allocate a huge grid
+/// (a few kilobytes can otherwise claim billions of cells).
+fn check_xls_extent(bytes: &[u8]) -> Result<(), String> {
+    use std::io::Read;
+    let damaged = || "The spreadsheet is damaged or uses an unsupported feature".to_string();
+    let mut file = cfb::CompoundFile::open(std::io::Cursor::new(bytes)).map_err(|_| damaged())?;
+    let stream_name = ["/Workbook", "/Book"].into_iter().find(|n| file.is_stream(n)).ok_or_else(damaged)?;
+    let mut stream = Vec::new();
+    file.open_stream(stream_name).map_err(|_| damaged())?
+        .take(MAX_FILE_BYTES).read_to_end(&mut stream).map_err(|_| damaged())?;
+    let mut at = 0;
+    let (mut min, mut max, mut any) = ((u32::MAX, u32::MAX), (0u32, 0u32), false);
+    let check = |min: (u32, u32), max: (u32, u32), any: bool| -> Result<(), String> {
+        if any && (max.0 - min.0 + 1) as usize * (max.1 - min.1 + 1) as usize > MAX_XLS_CELLS {
+            return Err("This .xls sheet is too large or damaged. Save it as .xlsx or CSV and import that instead.".into());
+        }
+        Ok(())
+    };
+    while at + 4 <= stream.len() {
+        let kind = u16::from_le_bytes([stream[at], stream[at + 1]]);
+        let len = u16::from_le_bytes([stream[at + 2], stream[at + 3]]) as usize;
+        let body = stream.get(at + 4..at + 4 + len).ok_or_else(damaged)?;
+        at += 4 + len;
+        let u16_at = |i: usize| body.get(i..i + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as u32);
+        match kind {
+            0x0809 => { check(min, max, any)?; min = (u32::MAX, u32::MAX); max = (0, 0); any = false; } // BOF: new sheet
+            0x0203 | 0x027E | 0x00FD | 0x0204 | 0x0205 | 0x0201 | 0x0006 | 0x00D6 | 0x00BD | 0x00BE => {
+                let (Some(row), Some(first)) = (u16_at(0), u16_at(2)) else { continue };
+                let last = if matches!(kind, 0x00BD | 0x00BE) { u16_at(len.saturating_sub(2)).unwrap_or(first) } else { first };
+                for col in [first, last] {
+                    min = (min.0.min(row), min.1.min(col));
+                    max = (max.0.max(row), max.1.max(col));
+                }
+                any = true;
+            }
+            _ => {}
+        }
+    }
+    check(min, max, any)
 }
 
 // ---------------------------------------------------------------------------
@@ -743,9 +888,11 @@ mod tests {
         }
         let dir = std::env::temp_dir().join(format!("statsem-import-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
-        // Workbook that crashed the spreadsheet library during fuzzing.
+        // Workbooks that crashed / exhausted memory in the spreadsheet library during fuzzing.
         let crash = fs::read(fixture("calamine_panic.xls")).unwrap();
         assert!(read_bytes("xls", &crash, None).is_err());
+        let bomb = fs::read(fixture("calamine_oom.xls")).unwrap();
+        assert!(read_bytes("xls", &bomb, None).is_err());
         let fake = dir.join("fake.xlsx");
         fs::write(&fake, b"PK\x03\x04 not really a workbook").unwrap();
         assert!(read(&fake, None).is_err());

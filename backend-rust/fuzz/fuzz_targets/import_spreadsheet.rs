@@ -9,5 +9,6 @@ libfuzzer_sys::fuzz_target!(
     |data: &[u8]| {
         let _ = statsem_engine::dataset_import::read_bytes("xlsx", data, None);
         let _ = statsem_engine::dataset_import::read_bytes("xls", data, None);
+        let _ = statsem_engine::dataset_import::read_bytes("xlsb", data, None);
     }
 );

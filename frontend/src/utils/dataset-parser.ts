@@ -189,7 +189,7 @@ export async function importDatasetFromDisk(projectPath: string): Promise<Parsed
     multiple: false,
     directory: false,
     title: 'Import Dataset',
-    filters: [{ name: 'Data files', extensions: ['csv', 'txt', 'tsv', 'xlsx', 'xlsm', 'xls', 'xlsb', 'ods', 'sav', 'zsav'] }],
+    filters: [{ name: 'Data files', extensions: ['csv', 'txt', 'tsv', 'xlsx', 'xlsm', 'xls', 'xlsb', 'sav', 'zsav'] }],
   });
   if (!selected || typeof selected !== 'string') return null;
   const { api } = await import('./api');

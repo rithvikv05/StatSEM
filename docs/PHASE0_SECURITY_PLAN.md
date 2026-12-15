@@ -108,13 +108,19 @@ Each item lists the change, then the acceptance test. Items are ordered by risk 
 3. Verify the sidecar binary path is the bundled one (no PATH lookup).
 - **Accept:** kill the app with `kill -9` → no `statsem` backend process remains after 2 s.
 
-### P0-8 · Secrets and privacy
+### P0-8 · Secrets and privacy — ✅ done 15 Dec (owner actions remain)
+
+> Verified: gitleaks clean on all commits since `8a633eb` and on every source folder (34 hits only in untracked `target/` build output). No telemetry or background network calls; external URLs only open on user clicks. Logging is enabled only in debug builds and never includes the session token or data. **Owner actions:** revoke the GitHub PAT from the earlier chat; treat the `CSPLS-…` key in commit `c0ce863` as exposed if it was ever valid.
+
 1. Revoke the GitHub PAT pasted earlier (owner action). Scan git history and the working tree for secrets (`gitleaks detect`).
 2. Make sure logs do not contain dataset contents, file contents or tokens; set log rotation and size cap.
 3. Confirm no telemetry/network calls other than user-clicked links (grep for outbound URLs in frontend and Rust).
 - **Accept:** gitleaks clean (or findings rotated); outbound-network grep reviewed.
 
-### P0-9 · Dependency and supply-chain audit (T5)
+### P0-9 · Dependency and supply-chain audit (T5) — ✅ done 15 Dec
+
+> `deny.toml` added; `cargo deny check` passes (advisories, bans, licenses, sources) for both crates after updating yanked serde/pin-project-lite; chrono's unmaintained notice is a documented exception. `npm audit` high issues fixed earlier except exceljs→unzipper (zip-slip needs disk extraction; not used). 280 npm production packages reviewed: all permissive or build-only. Inventory in `docs/THIRD_PARTY_LICENSES.md`.
+
 1. `cargo audit` and `cargo deny` (advisories, licenses, duplicate/banned crates) for `backend-rust` and `src-tauri`.
 2. `npm audit --omit=dev` for frontend; upgrade or justify each high/critical.
 3. Lockfiles committed and builds use `--locked`/`npm ci`.

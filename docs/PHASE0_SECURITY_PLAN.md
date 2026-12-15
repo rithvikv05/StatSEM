@@ -58,7 +58,10 @@ Each item lists the change, then the acceptance test. Items are ordered by risk 
 5. Malformed JSON → 400, remove the `_raw` fallback (check no route depends on it first).
 - **Accept:** table-driven tests for each rejection case.
 
-### P0-3 · Filesystem path policy (F2, T3)
+### P0-3 · Filesystem path policy (F2, T3) — ✅ done 15 Dec
+
+> Implemented: `workspace_entry` accepts only `<name>.stsm|.pls` or `Archive/<name>…` inside the workspace (no absolute, `..`, drive/stream `:`, or symlinks); tampered entries are dropped when `workspace.json` loads; delete/archive/restore act only on registered entries and refuse to overwrite; `workspace.json` written atomically; study file names avoid Windows device names and are capped at 120 chars. User-chosen workspace/study locations remain unrestricted by design (the session token is the guard). Remaining: legacy `~` migration review, Windows UNC/case tests on a Windows machine.
+
 1. Inventory every route that accepts a path and classify: read, create, write, delete.
 2. Canonicalize paths and reject: relative paths, `..` after normalization, symlinks escaping the target, device/UNC paths on Windows, system directories.
 3. Destructive operations (`delete-project`, `delete-archived-project`, archive moves) only act on paths that are (a) registered in the opened `workspace.json` and (b) inside that workspace folder, and only on files with the StatSEM project extension. Never recursive-delete an arbitrary directory.

@@ -329,10 +329,54 @@ pub(crate) fn spec(body: &Value, query: &HashMap<String, String>) -> Result<Valu
 fn workspace_file(path: &Path) -> PathBuf {
     path.join("workspace.json")
 }
+/// Validates a project entry from `workspace.json` or a request and returns its
+/// location. Only `<name>.stsm` / `.pls` (legacy), optionally under `Archive/`, inside the workspace
+/// folder are accepted, so a shared or edited workspace file cannot point the
+/// app at (or make it move/delete) anything outside that folder.
+fn workspace_entry(folder: &Path, entry: &str) -> Result<PathBuf, String> {
+    let invalid = || format!("Invalid project location in workspace: {entry}");
+    if entry.is_empty() || entry.contains(':') || entry.contains('\0') {
+        return Err(invalid());
+    }
+    let parts: Vec<_> = Path::new(entry).components().collect();
+    let names: Vec<&str> = parts
+        .iter()
+        .map(|c| match c {
+            std::path::Component::Normal(part) => part.to_str().ok_or_else(invalid),
+            _ => Err(invalid()),
+        })
+        .collect::<Result<_, _>>()?;
+    let file = match names.as_slice() {
+        [file] => file,
+        ["Archive", file] => file,
+        _ => return Err(invalid()),
+    };
+    // `.pls` is the study extension used by earlier StatSEM builds.
+    let lower = file.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".stsm").or_else(|| lower.strip_suffix(".pls"));
+    if stem.is_none_or(str::is_empty) {
+        return Err(invalid());
+    }
+    let path = folder.join(names.join(std::path::MAIN_SEPARATOR_STR));
+    if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(invalid());
+    }
+    Ok(path)
+}
+
 fn workspace(path: &Path) -> Result<Value, String> {
     let file = workspace_file(path);
     let text = fs::read_to_string(file).map_err(|_| "Workspace not found".to_string())?;
-    serde_json::from_str(&text).map_err(|e| e.to_string())
+    let mut ws: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    // Drop entries that point outside the workspace instead of trusting them.
+    for key in ["projects", "archived_projects"] {
+        if let Some(list) = ws.get_mut(key).and_then(Value::as_array_mut) {
+            list.retain(|item| {
+                item["path"].as_str().is_some_and(|entry| workspace_entry(path, entry).is_ok())
+            });
+        }
+    }
+    Ok(ws)
 }
 fn save_workspace(path: &Path, data: &Value) -> Result<(), String> {
     if path
@@ -345,11 +389,14 @@ fn save_workspace(path: &Path, data: &Value) -> Result<(), String> {
         ));
     }
     fs::create_dir_all(path).map_err(|e| e.to_string())?;
-    fs::write(
-        workspace_file(path),
-        serde_json::to_vec_pretty(data).unwrap(),
-    )
-    .map_err(|e| e.to_string())
+    // Write then rename so a crash never leaves a truncated workspace.json.
+    let temporary = path.join(".workspace.json.tmp");
+    fs::write(&temporary, serde_json::to_vec_pretty(data).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    fs::rename(&temporary, workspace_file(path)).map_err(|e| {
+        let _ = fs::remove_file(&temporary);
+        e.to_string()
+    })
 }
 fn route(
     method: &str,
@@ -613,11 +660,17 @@ fn safe_name(name: &str) -> String {
             }
         })
         .collect();
-    if s.trim().is_empty() {
-        "Untitled study".into()
-    } else {
-        s
+    let s: String = s.trim().chars().take(120).collect();
+    if s.is_empty() {
+        return "Untitled study".into();
     }
+    // Windows reserves these device names regardless of extension.
+    let upper = s.to_ascii_uppercase();
+    let reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (upper.len() == 4
+            && (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.as_bytes()[3].is_ascii_digit());
+    if reserved { format!("{s}_") } else { s }
 }
 fn workspace_remove(
     query: &HashMap<String, String>,
@@ -628,10 +681,15 @@ fn workspace_remove(
     let filename = text(body, query, "project_filename").ok_or("project_filename required")?;
     let mut ws = workspace(&folder)?;
     let projects = ws["projects"].as_array_mut().ok_or("Invalid workspace")?;
-    projects.retain(|project| project["path"] != filename);
+    // Only a project registered in this workspace can be removed or deleted.
+    let index = projects
+        .iter()
+        .position(|project| project["path"] == filename.as_str())
+        .ok_or("Project not found in this workspace")?;
+    let item = projects.remove(index);
     if delete {
-        let file = folder.join(&filename);
-        if file.exists() {
+        let file = workspace_entry(&folder, item["path"].as_str().unwrap_or(""))?;
+        if file.is_file() {
             fs::remove_file(file).map_err(|e| e.to_string())?;
         }
     }
@@ -660,9 +718,12 @@ fn archive_project(query: &HashMap<String, String>, body: &Value) -> Result<Valu
         .file_name()
         .ok_or("Invalid project path")?
         .to_os_string();
-    let source = folder.join(item["path"].as_str().unwrap());
+    let source = workspace_entry(&folder, item["path"].as_str().unwrap_or(""))?;
     let destination = folder.join("Archive").join(&base);
     fs::create_dir_all(folder.join("Archive")).map_err(|e| e.to_string())?;
+    if destination.exists() {
+        return Err("An archived study with this file name already exists".into());
+    }
     if source.exists() {
         fs::rename(&source, &destination).map_err(|e| e.to_string())?
     };
@@ -694,8 +755,11 @@ fn restore_project(query: &HashMap<String, String>, body: &Value) -> Result<Valu
         .file_name()
         .ok_or("Invalid project path")?
         .to_os_string();
-    let source = folder.join(item["path"].as_str().unwrap());
+    let source = workspace_entry(&folder, item["path"].as_str().unwrap_or(""))?;
     let destination = folder.join(&base);
+    if destination.exists() {
+        return Err("A study with this file name already exists in the workspace".into());
+    }
     if source.exists() {
         fs::rename(&source, &destination).map_err(|e| e.to_string())?
     };
@@ -724,8 +788,8 @@ fn delete_archived_project(query: &HashMap<String, String>, body: &Value) -> Res
         .ok_or("Invalid workspace")?;
     let index = project_index(archived, &filename).ok_or("Archived project not found")?;
     let item = archived.remove(index);
-    let file = folder.join(item["path"].as_str().ok_or("Project path missing")?);
-    if file.exists() {
+    let file = workspace_entry(&folder, item["path"].as_str().ok_or("Project path missing")?)?;
+    if file.is_file() {
         fs::remove_file(file).map_err(|e| e.to_string())?
     };
     ws["modified_at"] = json!(now());
@@ -1413,6 +1477,52 @@ mod tests {
             "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nOrigin: http://localhost:5185\r\n\r\n"));
         assert!(dev(false).starts_with("HTTP/1.1 403"));
         assert!(dev(true).starts_with("HTTP/1.1 200"));
+    }
+
+    #[test]
+    fn workspace_entries_cannot_escape_the_workspace_folder() {
+        let folder = std::env::temp_dir().join(format!("statsem-ws-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&folder).unwrap();
+        for good in ["Study.stsm", "Archive/Study.stsm", "a b-c_1.STSM", "Legacy.pls", "Archive/Old.PLS"] {
+            assert!(workspace_entry(&folder, good).is_ok(), "{good}");
+        }
+        for bad in ["../x.stsm", "/etc/passwd", "/tmp/x.stsm", "Archive/../../x.stsm", "sub/x.stsm",
+            "x.txt", ".stsm", ".pls", "C:x.stsm", "x.stsm:stream", "", "Archive/a/b.stsm", "./x.stsm"] {
+            assert!(workspace_entry(&folder, bad).is_err(), "{bad}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/etc/hosts", folder.join("link.stsm")).unwrap();
+            assert!(workspace_entry(&folder, "link.stsm").is_err());
+        }
+        // A tampered workspace.json loses its escaping entries on load.
+        fs::write(folder.join("workspace.json"), json!({"name":"W","projects":[
+            {"path":"ok.stsm","name":"ok"},{"path":"../../victim.stsm","name":"bad"},{"path":"/etc/passwd","name":"bad"}],
+            "archived_projects":[{"path":"Archive/old.stsm"},{"path":"Archive/../../x.stsm"}]}).to_string()).unwrap();
+        let ws = workspace(&folder).unwrap();
+        assert_eq!(ws["projects"].as_array().unwrap().len(), 1);
+        assert_eq!(ws["archived_projects"].as_array().unwrap().len(), 1);
+        // Deleting an unregistered file is refused and leaves the file alone.
+        let outside = folder.join("outside.stsm");
+        fs::write(&outside, b"keep").unwrap();
+        let query = HashMap::from([
+            ("folder_path".to_string(), folder.to_string_lossy().into_owned()),
+            ("project_filename".to_string(), "outside.stsm".to_string()),
+        ]);
+        assert!(workspace_remove(&query, &json!({}), true).is_err());
+        assert!(outside.exists());
+        assert!(!folder.join(".workspace.json.tmp").exists());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn study_file_names_avoid_windows_device_names() {
+        assert_eq!(safe_name("CON"), "CON_");
+        assert_eq!(safe_name("com1"), "com1_");
+        assert_eq!(safe_name("Console"), "Console");
+        assert_eq!(safe_name("../../x"), "______x");
+        assert_eq!(safe_name("   "), "Untitled study");
+        assert_eq!(safe_name(&"a".repeat(300)).len(), 120);
     }
 
     #[test]

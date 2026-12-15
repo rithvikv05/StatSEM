@@ -2887,7 +2887,7 @@ export function initModelCanvas({ cbsem = false, family = 'PLS-SEM' } = {}) {
     popupEl.innerHTML = `
       <div class="canvas-latent-popup__header">
         <span class="canvas-latent-popup__badge">LATENT</span>
-        <span class="canvas-latent-popup__title">${metrics.name || 'Construct'}</span>
+        <span class="canvas-latent-popup__title">${escapePopupText(metrics.name || 'Construct')}</span>
       </div>
       <div class="canvas-latent-popup__grid">
         ${r2Rows}
@@ -8923,3 +8923,8 @@ if (import.meta.hot) {
 }
 
 
+
+// Text placed into HTML templates (names come from study files others may share).
+function escapePopupText(value) {
+  return String(value).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+}

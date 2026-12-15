@@ -1,3 +1,5 @@
+import './shims'
+import './assets/fonts/fonts.css'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App.tsx'
@@ -8,6 +10,17 @@ import './index.css'
 import './styles.css'
 import './model-canvas.css'
 import './results.css'
+
+// External links open in the system browser; the app window never navigates away.
+document.addEventListener('click', (event) => {
+  const anchor = (event.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null
+  if (!anchor) return
+  const href = anchor.getAttribute('href') || ''
+  if (/^(?:https?:|mailto:)/i.test(href)) {
+    event.preventDefault()
+    void import('./utils/api.ts').then(({ api }) => api.openExternalUrl(href))
+  }
+}, true)
 
 // The desktop app supplies its own context menus. Suppress the webview's
 // browser menu without stopping propagation to the app's menu handlers.

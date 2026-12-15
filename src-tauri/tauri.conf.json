@@ -6,7 +6,9 @@
   "build": {
     "frontendDist": "../frontend/dist",
     "devUrl": "http://localhost:5185",
-    "additionalWatchFolders": ["../backend-rust/src"],
+    "additionalWatchFolders": [
+      "../backend-rust/src"
+    ],
     "beforeDevCommand": "node tools/prepare-sidecar.mjs && cd frontend && npm run dev",
     "beforeBuildCommand": "node tools/prepare-sidecar.mjs && cd frontend && npm run build"
   },
@@ -20,13 +22,40 @@
         "decorations": true,
         "fullscreen": false,
         "titleBarStyle": "Overlay",
-        "trafficLightPosition": { "x": 12, "y": 22 },
+        "trafficLightPosition": {
+          "x": 12,
+          "y": 22
+        },
         "hiddenTitle": true,
-        "dragDropEnabled": false
+        "dragDropEnabled": false,
+        "label": "main"
       }
     ],
     "security": {
-      "csp": null
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob:",
+        "font-src": "'self' data:",
+        "connect-src": "'self' ipc: http://ipc.localhost http://127.0.0.1:*",
+        "object-src": "'none'",
+        "base-uri": "'self'",
+        "form-action": "'none'",
+        "frame-src": "'none'"
+      },
+      "devCsp": {
+        "default-src": "'self'",
+        "script-src": "'self' 'unsafe-inline' http://localhost:5185",
+        "style-src": "'self' 'unsafe-inline' http://localhost:5185",
+        "img-src": "'self' data: blob: http://localhost:5185",
+        "font-src": "'self' data: http://localhost:5185",
+        "connect-src": "'self' ipc: http://ipc.localhost http://127.0.0.1:* ws://localhost:5185 http://localhost:5185",
+        "object-src": "'none'",
+        "base-uri": "'self'",
+        "form-action": "'none'",
+        "frame-src": "'none'"
+      }
     }
   },
   "bundle": {
@@ -37,7 +66,9 @@
     ],
     "fileAssociations": [
       {
-        "ext": ["stsm"],
+        "ext": [
+          "stsm"
+        ],
         "name": "StatSEM Study",
         "description": "StatSEM Study File",
         "role": "Editor"

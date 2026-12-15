@@ -26,7 +26,12 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
   if (!SESSION_TOKEN) throw new Error('The StatSEM engine is not connected.');
   const headers = new Headers(init?.headers || {});
   headers.set('Authorization', `Bearer ${SESSION_TOKEN}`);
-  return nativeFetch(input, { ...init, headers });
+  // The engine answers 503 when its connection limit is reached; retry briefly.
+  for (let attempt = 0; ; attempt++) {
+    const response = await nativeFetch(input, { ...init, headers });
+    if (response.status !== 503 || attempt >= 4) return response;
+    await new Promise(resolve => setTimeout(resolve, 250 * 2 ** attempt));
+  }
 }
 
 const fetch = apiFetch;

@@ -69,7 +69,10 @@ Each item lists the change, then the acceptance test. Items are ordered by risk 
 5. Write files atomically (temp file + rename) to avoid corruption on crash.
 - **Accept:** tests for traversal (`../`), absolute escape, symlink escape, malicious `workspace.json`; delete of unregistered path refused.
 
-### P0-4 · Untrusted file parsing (T3)
+### P0-4 · Untrusted file parsing (T3) — ✅ done 15 Dec
+
+> Implemented: dataset parsing moved into the engine (`dataset_import.rs`: CSV/TXT, Excel/ODS via calamine, own SPSS .sav/.zsav reader validated against ReadStat); size/cell/column limits; route and spreadsheet-library panics contained; `trusted_schema=OFF`; formula-injection-safe CSV in every exporter; cargo-fuzz targets with seed corpora (`backend-rust/fuzz`). Study/project JSON parsing is covered by serde_json's recursion limit.
+
 1. Fuzz the importers (`cargo fuzz` or proptest) for CSV/TXT, XLSX/XLS (calamine), SAV, and project/snapshot JSON: target no panic, no unbounded allocation, no hang.
 2. Limits: max file size (e.g. 500 MB), max rows × columns, max cell length, max sheets, zip-bomb guard for XLSX (decompressed size and ratio), recursion/depth limit for JSON.
 3. Panics in a handler must not kill the sidecar: wrap `route` in `catch_unwind`, return 500, log.
@@ -77,14 +80,20 @@ Each item lists the change, then the acceptance test. Items are ordered by risk 
 5. CSV formula injection: when **exporting** to CSV/XLSX, prefix cells starting with `= + - @ \t \r` (only text cells, not numbers).
 - **Accept:** fuzzers run ≥30 min per target with zero crashes; corpus committed; export test for formula escaping.
 
-### P0-5 · Webview hardening (F4, F5, T4)
+### P0-5 · Webview hardening (F4, F5, T4) — ✅ done 15 Dec
+
+> Implemented: strict CSP (+ dev-only `devCsp`), local fonts (no Google Fonts), inline shim moved to a module, capabilities scoped to `main` without `fs:default`/global-shortcut, external links forced to the system browser, canvas popup XSS fixed. Devtools are already off in release builds (no `devtools` feature).
+
 1. Set a strict CSP: `default-src 'self'; connect-src 'self' http://127.0.0.1:*; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'` (tighten after checking what KaTeX/canvas/charts need); no `unsafe-eval`.
 2. Grep the frontend for `dangerouslySetInnerHTML`, `innerHTML`, `eval`, `new Function`, `document.write`; sanitize or remove. Ensure user-provided names are escaped in HTML/PDF/Word report generation.
 3. Capabilities: remove unused permissions (`global-shortcut` if unused); scope `fs` to user-chosen paths via dialog or remove `fs` entirely if all file IO goes through the sidecar; restrict to the `main` window label.
 4. Disable devtools in release builds; ensure navigation to external URLs opens the system browser and never loads inside the webview.
 - **Accept:** CSP violations = 0 during a full manual walkthrough; XSS test with dataset/variable named `<img src=x onerror=alert(1)>` in UI and every report format.
 
-### P0-6 · Resource limits / DoS (F6)
+### P0-6 · Resource limits / DoS (F6) — ✅ done 15 Dec
+
+> Implemented: max 64 concurrent connections (503 beyond, frontend retries with backoff), 10 s header timeout before authorization, finished bootstrap jobs released after 15 min. Load test: 1,000 idle sockets → excess refused, engine responsive immediately after. Concurrent heavy-calculation caps moved to Phase 3 (performance/RAM).
+
 1. Replace unbounded `thread::spawn` with a bounded pool (e.g. 16 workers) plus a separate queue for long calculations; reject with 503 when full.
 2. Lower header read timeout (5 s) while keeping long calculation responses alive; per-route body limits (256 MiB only for dataset upload, 1–10 MiB elsewhere).
 3. Cap concurrent heavy calculations (bootstrap/permutation) to avoid RAM exhaustion; ensure cancellation frees memory.

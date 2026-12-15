@@ -57,9 +57,19 @@ pub fn serve(host: &str, port: u16) -> Result<(), String> {
         // request. Handle each loopback connection independently so a slow
         // calculation can never freeze workspace navigation.
         let session = Arc::clone(&session);
+        // Bound concurrent connections so a flood of idle sockets cannot exhaust
+        // threads or memory; excess connections get an immediate 503.
+        let Some(slot) = ConnectionSlot::acquire() else {
+            let mut stream = stream;
+            let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(2)));
+            let _ = reject_http(&mut stream, "503 Service Unavailable", "The engine is busy; try again");
+            continue;
+        };
         thread::spawn(move || {
-            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(30)));
-            let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(30)));
+            let _slot = slot;
+            // Short header timeout; handle() extends it once the request is authorized.
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+            let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(60)));
             let _ = handle(stream, &session);
         });
     }
@@ -68,6 +78,27 @@ pub fn serve(host: &str, port: u16) -> Result<(), String> {
 const MAX_HTTP_LINE: u64 = 32 * 1024;
 const MAX_HTTP_HEADERS: usize = 64 * 1024;
 const MAX_HTTP_BODY: usize = 256 * 1024 * 1024;
+
+const MAX_CONNECTIONS: usize = 64;
+static OPEN_CONNECTIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Counts an open connection for as long as it is alive.
+struct ConnectionSlot;
+impl ConnectionSlot {
+    fn acquire() -> Option<Self> {
+        let previous = OPEN_CONNECTIONS.fetch_add(1, Ordering::SeqCst);
+        if previous >= MAX_CONNECTIONS {
+            OPEN_CONNECTIONS.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(Self)
+    }
+}
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        OPEN_CONNECTIONS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 struct Session {
     token: String,
@@ -176,6 +207,8 @@ fn handle(mut stream: TcpStream, session: &Session) -> Result<(), String> {
     if !authorized {
         return reject_http(&mut stream, "401 Unauthorized", "Missing or invalid session token");
     }
+    // Authorized clients may upload large datasets over loopback.
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(120)));
     let length = length.unwrap_or(0);
     if length > MAX_HTTP_BODY {
         return reject_http(&mut stream, "413 Content Too Large", "Request body exceeds 256 MiB");
@@ -1083,10 +1116,17 @@ fn bootstrap_start(body: &Value, query: &HashMap<String, String>) -> Result<Valu
         results: Value::Null,
         error: None,
     }));
-    jobs()
-        .lock()
-        .map_err(|_| "Bootstrap jobs lock poisoned")?
-        .insert(id.clone(), job.clone());
+    {
+        let mut all = jobs().lock().map_err(|_| "Bootstrap jobs lock poisoned")?;
+        // Finished jobs hold full results (including resample matrices); release
+        // them once the app has had time to collect them.
+        all.retain(|_, existing| {
+            existing.lock().map_or(false, |j| {
+                j.status == "running" || j.started.elapsed() < std::time::Duration::from_secs(15 * 60)
+            })
+        });
+        all.insert(id.clone(), job.clone());
+    }
     let path = text(body, query, "project_path")
         .or_else(|| text(body, query, "path"))
         .map(|raw| resolve_user_path(&raw))

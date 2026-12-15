@@ -1,6 +1,6 @@
 # Phase 0 · Security Hardening Plan (pre-public-beta)
 
-**Status:** Draft for owner review · 15 Dec 2026
+**Status:** Complete · 15 Dec 2026 (owner actions and Windows-machine checks listed under P0-8 and P0-10)
 **Scope:** Native backend sidecar (`backend-rust/src/server.rs`, `project_store.rs`, file parsers), Tauri shell (`src-tauri/`), frontend transport (`frontend/src/utils/api.ts`), dependencies, release build.
 **Out of scope:** Licensing (disabled), numerical accuracy (Phase 1), UI (Phase 2), performance (Phase 3).
 
@@ -138,7 +138,10 @@ Each item lists the change, then the acceptance test. Items are ordered by risk 
 4. Update mechanism (if any) uses signed updates only.
 - **Accept:** clean install/uninstall on a fresh Windows 10 and 11 VM; bundle content listing reviewed; no stray backend process after uninstall.
 
-### P0-11 · Regression tests and docs
+### P0-11 · Regression tests and docs — ✅ done 15 Dec
+
+> Security regression tests live beside the code they protect (`server.rs` token/host/origin/body/path tests, `study_io.rs` hostile-archive tests, `dataset_import.rs` damaged-file and fuzz-regression tests). `SECURITY.md` documents the model and the reporting contact.
+
 1. Add a `security` test module in `backend-rust` covering P0-1 to P0-6.
 2. Document the security model in `docs/SECURITY.md` (local-only, token, path policy, file limits) and add a "report a vulnerability" contact for the beta.
 

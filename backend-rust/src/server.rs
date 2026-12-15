@@ -43,6 +43,14 @@ pub fn serve(host: &str, port: u16) -> Result<(), String> {
         return Err("Native backend only permits loopback binding".into());
     }
     let listener = TcpListener::bind((host, port)).map_err(|e| e.to_string())?;
+    // The desktop shell keeps our stdin open for its whole life. When it exits
+    // or crashes, the pipe closes and the engine stops instead of lingering.
+    if std::env::var("STATSEM_EXIT_WITH_PARENT").is_ok_and(|v| v == "1") {
+        thread::spawn(|| {
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            std::process::exit(0);
+        });
+    }
     let bound_port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let session = Arc::new(Session {
         token: new_session_token(),

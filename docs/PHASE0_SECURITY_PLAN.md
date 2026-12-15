@@ -99,7 +99,10 @@ Each item lists the change, then the acceptance test. Items are ordered by risk 
 3. Cap concurrent heavy calculations (bootstrap/permutation) to avoid RAM exhaustion; ensure cancellation frees memory.
 - **Accept:** a load test with 1,000 idle connections and oversized bodies keeps the app responsive.
 
-### P0-7 · Sidecar process lifecycle
+### P0-7 · Sidecar process lifecycle — ✅ done 15 Dec
+
+> Implemented: the shell holds a stdin pipe (`STATSEM_EXIT_WITH_PARENT=1`); the engine exits when it closes. Verified: parent SIGKILL → engine gone within 1 s. One engine per app launch on a random port; release builds launch only bundled absolute paths (no PATH lookup).
+
 1. Sidecar exits when the parent dies (parent-PID watchdog / stdin EOF), so no orphaned server stays listening.
 2. Only one instance per session; the port is not reused by a stale process.
 3. Verify the sidecar binary path is the bundled one (no PATH lookup).

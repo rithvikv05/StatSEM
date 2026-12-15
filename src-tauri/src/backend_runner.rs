@@ -8,6 +8,8 @@ use tauri::{AppHandle, Manager};
 
 struct BackendProcess {
     child: Child,
+    /// Held open for the app's lifetime; the engine exits when it closes.
+    _lifeline: std::process::ChildStdin,
     url: String,
     /// Per-launch secret required by every backend request. Never logged.
     token: String,
@@ -80,7 +82,9 @@ pub fn start_backend(app: &AppHandle) -> Result<(), String> {
         .arg("127.0.0.1")
         .arg("--port")
         .arg("0")
-        .stdout(Stdio::piped());
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .env("STATSEM_EXIT_WITH_PARENT", "1");
     // `tauri dev` serves the UI from the Vite dev server; release builds never
     // let the backend accept that origin.
     if cfg!(debug_assertions) {
@@ -122,11 +126,12 @@ pub fn start_backend(app: &AppHandle) -> Result<(), String> {
         Ok(Err(error)) => Err(format!("Backend startup failed: {error}")),
         Err(_) => Err("Backend did not become ready within eight seconds".into()),
     };
-    match ready {
-        Ok((url, token)) => {
+    let lifeline = child.stdin.take();
+    match ready.and_then(|r| lifeline.map(|l| (r, l)).ok_or_else(|| "Backend lifeline pipe unavailable".to_string())) {
+        Ok(((url, token), lifeline)) => {
             log::info!("Rust backend PID {} ready at {}", child.id(), url);
             *BACKEND_CHILD.lock().map_err(|e| e.to_string())? =
-                Some(BackendProcess { child, url, token });
+                Some(BackendProcess { child, _lifeline: lifeline, url, token });
             Ok(())
         }
         Err(error) => {

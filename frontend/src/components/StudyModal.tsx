@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useStore } from '../store';
 import { api } from '../utils/api';
+import { hydrateImportedStudies } from '../utils/study-catalog';
 import { processData } from '../utils/dataset-parser';
 
 interface StudyModalProps {
@@ -114,11 +115,11 @@ const StudyModal = ({ isOpen, onClose, workspaceId }: StudyModalProps) => {
           const selected = await open({
             multiple: false,
             directory: false,
-            title: 'Import Study File (.zip, .stsm, .pls)',
+            title: 'Import Study File (.stsm or .zip)',
             filters: [
               {
                 name: 'StatSEM Study File',
-                extensions: ['stsm', 'zip', 'pls', 'splsm'],
+                extensions: ['stsm', 'zip'],
               },
             ],
           });
@@ -131,7 +132,7 @@ const StudyModal = ({ isOpen, onClose, workspaceId }: StudyModalProps) => {
         const fallback = window.prompt(
           targetType === 'folder'
             ? 'Enter study folder directory path:'
-            : 'Enter study file path (.zip, .stsm, .pls):'
+            : 'Enter study file path (.stsm or .zip):'
         );
         if (fallback) {
           selectedPath = fallback;
@@ -165,41 +166,7 @@ const StudyModal = ({ isOpen, onClose, workspaceId }: StudyModalProps) => {
         return;
       }
 
-      if (res?.studies) {
-        const state = useStore.getState();
-        for (const s of res.studies) {
-          state.addStudy({
-            ...s,
-            workspaceId: currentWorkspace.id,
-            type: s.type || 'PLS-SEM',
-          });
-          try {
-            const dataRes = await api.loadProjectData(s.path);
-            if (dataRes && Array.isArray(dataRes.columns) && Array.isArray(dataRes.rows)) {
-              const parsed = processData(dataRes.dataset_name || s.name, dataRes.columns, dataRes.rows);
-              state.setStudyDataset(s.id, parsed);
-            }
-          } catch (e) {
-            console.warn('Could not load data for study', s.name, e);
-          }
-        }
-        if (res.studies.length > 0) {
-          state.setActiveStudy(res.studies[0].id);
-        }
-      }
-
-      if (res?.models && res.models.length > 0) {
-        const state = useStore.getState();
-        for (const m of res.models) {
-          state.addModel({
-            id: m.id,
-            studyId: m.studyId,
-            name: m.name,
-            type: m.type || 'PLS-SEM',
-            lastModified: 'Just now',
-          });
-        }
-      }
+      await hydrateImportedStudies(res, currentWorkspace.id);
       onClose();
     } catch (err: any) {
       setError(err?.message || 'Failed to import study');
@@ -275,7 +242,7 @@ const StudyModal = ({ isOpen, onClose, workspaceId }: StudyModalProps) => {
                   className="btn btn-secondary"
                   onClick={() => handleImportStudy('file')}
                   disabled={isSubmitting}
-                  title="Import a study archive (.zip) or project file (.stsm, .pls)"
+                  title="Import a study file (.stsm) or study archive (.zip)"
                   style={{
                     padding: '6px 10px',
                     fontSize: '12px',
@@ -291,7 +258,7 @@ const StudyModal = ({ isOpen, onClose, workspaceId }: StudyModalProps) => {
                   }}
                 >
                   <span className="material-symbols-outlined" style={{ fontSize: '16px' }}>draft</span>
-                  <span>From File (.zip, .stsm, .pls)</span>
+                  <span>From File (.stsm, .zip)</span>
                 </button>
                 <button
                   type="button"

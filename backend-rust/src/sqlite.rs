@@ -1,4 +1,6 @@
-//! Small RAII wrapper for the system SQLite C API. No Python process/library.
+//! Small RAII wrapper for the SQLite C API. SQLite is compiled into the engine
+//! (`libsqlite3-sys` bundled) so every platform, including Windows, ships the
+//! same version without relying on a system library.
 //! Connections are local to their caller; statements cannot outlive connections.
 use serde_json::{json, Value};
 use std::{
@@ -17,7 +19,8 @@ struct Database {
 struct Prepared {
     _private: [u8; 0],
 }
-#[link(name = "sqlite3")]
+// Link the bundled SQLite build; the declarations below bind to its symbols.
+use libsqlite3_sys as _;
 extern "C" {
     fn sqlite3_open_v2(
         name: *const c_char,
@@ -70,6 +73,13 @@ struct Statement<'a> {
 }
 impl Connection {
     pub fn open(path: &Path, create: bool) -> Result<Self, String> {
+        Self::open_with_flags(path, 2 | if create { 4 } else { 0 })
+    }
+    /// Opens an untrusted file without write access, for inspection before import.
+    pub fn open_read_only(path: &Path) -> Result<Self, String> {
+        Self::open_with_flags(path, 1)
+    }
+    fn open_with_flags(path: &Path, flags: c_int) -> Result<Self, String> {
         let name = CString::new(path.to_str().ok_or("SQLite path is not UTF-8")?)
             .map_err(|_| "SQLite path contains NUL")?;
         let mut db = ptr::null_mut();
@@ -78,7 +88,7 @@ impl Connection {
             sqlite3_open_v2(
                 name.as_ptr(),
                 &mut db,
-                2 | if create { 4 } else { 0 },
+                flags,
                 ptr::null(),
             )
         };

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useStore } from '../store';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../utils/api';
+import { hydrateImportedStudies } from '../utils/study-catalog';
 import { processData } from '../utils/dataset-parser';
 import { promptOpenWorkspaceFolder } from '../utils/workspace-import';
 import { expandLeadingTilde, getDefaultWorkspacesDir, joinUserPath, resolveHomeDir } from '../utils/path';
@@ -169,45 +170,10 @@ const WorkspaceModal = ({
           importRes = await api.importSmartPls(initialImportProject, resolvedPath, cleanName);
         }
 
-        if (importRes?.studies && importRes.studies.length > 0) {
-          for (const s of importRes.studies) {
-            addStudy({
-              id: s.id,
-              workspaceId,
-              name: s.name,
-              type: s.type || 'PLS-SEM',
-              description: s.description || '',
-              lastModified: s.lastModified || 'Just now',
-              path: s.path,
-              createdAt: s.createdAt,
-              isArchived: s.isArchived || false,
-              archivedAt: s.archivedAt,
-            });
-            try {
-              const dRes = await api.loadProjectData(s.path);
-              if (dRes?.rows && dRes?.columns) {
-                const parsed = processData(dRes.dataset_name || s.name, dRes.columns, dRes.rows);
-                setStudyDataset(s.id, parsed);
-              }
-            } catch (e) {
-              console.warn('Could not load data for study', s.name, e);
-            }
-          }
-          if (importRes.studies.length > 0) {
-            setActiveStudy(importRes.studies[0].id);
-          }
-        }
-
-        if (importRes?.models && importRes.models.length > 0) {
-          for (const m of importRes.models) {
-            addModel({
-              id: m.id,
-              studyId: m.studyId,
-              name: m.name,
-              type: m.type || 'PLS-SEM',
-              lastModified: 'Just now',
-            });
-          }
+        if (importRes?.error) {
+          alert(`The workspace was created, but the study could not be imported: ${importRes.error}`);
+        } else if (importRes) {
+          await hydrateImportedStudies(importRes, workspaceId);
         }
       } catch (importErr: any) {
         console.warn('Failed to import initial study:', importErr);

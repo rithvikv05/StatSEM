@@ -874,6 +874,38 @@ export const api = {
     }
   },
 
+  async loadStudyCatalog(projectPath: string): Promise<{
+    study?: { name?: string; description?: string; study_type?: string; created_at?: string };
+    models?: Array<{ id: string; name: string; type: string; dataset_id?: string | null; cataloged: boolean }>;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch(`${API_BASE}/project/catalog?path=${encodeURIComponent(projectPath)}`);
+      const data = await res.json();
+      return res.ok ? data : { error: data.error || `Server error (${res.status})` };
+    } catch (err: any) {
+      return { error: err?.message || 'Failed to read the study catalog' };
+    }
+  },
+
+  async saveStudyCatalog(
+    projectPath: string,
+    study: { name: string; description: string; study_type: string },
+    models: Array<{ id: string; name: string; type: string; dataset_id: string | null }>,
+  ): Promise<{ status?: string; error?: string }> {
+    try {
+      const res = await fetch(`${API_BASE}/project/catalog`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_path: projectPath, study, models }),
+      });
+      const data = await res.json();
+      return res.ok ? data : { error: data.error || `Server error (${res.status})` };
+    } catch (err: any) {
+      return { error: err?.message || 'Failed to save the study catalog' };
+    }
+  },
+
   async detectSmartPls(folderPath: string): Promise<{
     valid?: boolean;
     project_name?: string;

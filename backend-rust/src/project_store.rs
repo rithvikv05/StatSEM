@@ -1,4 +1,5 @@
-//! Native .pls metadata, model, result and snapshot storage.
+//! Native `.stsm` study storage: metadata, model catalog, specs, layouts,
+//! datasets, results, snapshots, hypotheses and MGA reports in one SQLite file.
 //! Legacy dataset conversion is a separate gate; unsupported legacy schemas
 //! are rejected before modification rather than silently losing datasets.
 use crate::{python_json, sqlite::Connection};
@@ -139,10 +140,7 @@ fn copy_dir_without_journals(src: &Path, dst: &Path) -> Result<(), String> {
         let file_type = entry.file_type().map_err(|e| e.to_string())?;
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if name_str.ends_with(".pls-journal")
-            || name_str.ends_with(".pls-wal")
-            || name_str.ends_with(".pls-shm")
-            || name_str.ends_with(".stsm-journal")
+        if name_str.ends_with(".stsm-journal")
             || name_str.ends_with(".stsm-wal")
             || name_str.ends_with(".stsm-shm")
         {
@@ -321,6 +319,79 @@ impl Store {
                 .collect(),
         ))
     }
+    /// Study details and the model list (names and families) stored in the file,
+    /// so a study carries everything needed to reopen it on another machine.
+    /// Models saved before the catalog existed are listed with `cataloged: false`.
+    pub fn catalog(&self) -> Result<Value, String> {
+        let db = self.connect()?;
+        let meta: serde_json::Map<String, Value> = db
+            .query("SELECT key,value FROM metadata WHERE key IN ('name','description','study_type','created_at')", &[])?
+            .into_iter()
+            .filter_map(|row| Some((row[0].as_str()?.to_owned(), row[1].clone())))
+            .collect();
+        let mut models: Vec<Value> = db
+            .query("SELECT model_key,name,model_type,dataset_id,updated_at FROM model_catalog ORDER BY position,rowid", &[])?
+            .into_iter()
+            .map(|r| json!({"id":r[0],"name":r[1],"type":r[2],"dataset_id":r[3],"updated_at":r[4],"cataloged":true}))
+            .collect();
+        for r in db.query(
+            "SELECT model_key,spec_json,updated_at FROM model_spec WHERE model_key IS NOT NULL AND model_key NOT IN (SELECT model_key FROM model_catalog) ORDER BY id",
+            &[],
+        )? {
+            let spec: Value = r[1].as_str().and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null);
+            if spec["constructs"].as_array().is_none_or(Vec::is_empty) {
+                continue; // empty placeholder rows such as the historical "default" model
+            }
+            models.push(json!({"id":r[0],"name":r[0],"type":"PLS-SEM","dataset_id":spec["dataset_id"],"updated_at":r[2],"cataloged":false}));
+        }
+        Ok(json!({"study":Value::Object(meta),"models":models}))
+    }
+
+    /// Replaces the stored study details and model list with the app's current state.
+    pub fn save_catalog(&self, study: &Value, models: &[Value]) -> Result<Value, String> {
+        fn bounded(value: &Value, max: usize) -> Option<String> {
+            let text = value.as_str()?.trim();
+            (!text.is_empty() && text.chars().count() <= max).then(|| text.to_owned())
+        }
+        let mut rows = Vec::with_capacity(models.len());
+        for model in models {
+            let id = bounded(&model["id"], 200).ok_or("Each model needs an id")?;
+            let name = bounded(&model["name"], 300).ok_or("Each model needs a name")?;
+            let kind = bounded(&model["type"], 64).ok_or("Each model needs a type")?;
+            let dataset = bounded(&model["dataset_id"], 200);
+            rows.push((id, name, kind, dataset));
+        }
+        let db = self.connect()?;
+        let tx = db.transaction()?;
+        let now = self.now();
+        for (key, max) in [("name", 300), ("description", 20_000), ("study_type", 64)] {
+            if let Some(value) = study.get(key) {
+                if value.is_null() || value.as_str() == Some("") {
+                    if key != "name" { db.execute("DELETE FROM metadata WHERE key=?", &[json!(key)])?; }
+                } else {
+                    let text = bounded(value, max).ok_or_else(|| format!("Invalid study {key}"))?;
+                    db.execute("INSERT OR REPLACE INTO metadata(key,value) VALUES (?,?)", &[json!(key), json!(text)])?;
+                }
+            }
+        }
+        db.execute("DELETE FROM model_catalog", &[])?;
+        for (position, (id, name, kind, dataset)) in rows.iter().enumerate() {
+            db.execute(
+                "INSERT OR REPLACE INTO model_catalog(model_key,name,model_type,dataset_id,position,updated_at) VALUES (?,?,?,?,?,?)",
+                &[json!(id), json!(name), json!(kind), json!(dataset), json!(position as i64), json!(now)],
+            )?;
+        }
+        tx.commit()?;
+        Ok(json!({"status":"success","models":rows.len()}))
+    }
+
+    /// Writes a consistent, self-contained copy of the study (including changes
+    /// still in the write-ahead log) to `destination`, which must not exist.
+    pub fn snapshot_to(&self, destination: &Path) -> Result<(), String> {
+        let db = self.connect()?;
+        vacuum_into(&db, destination)
+    }
+
     pub fn save_model(
         &self,
         spec: &Value,
@@ -1020,6 +1091,7 @@ pub fn schema(db: &Connection) -> Result<(), String> {
         "CREATE TABLE IF NOT EXISTS datasets (id TEXT PRIMARY KEY,name TEXT NOT NULL,parent_id TEXT,kind TEXT NOT NULL DEFAULT 'imported',derivation_json TEXT,n_rows INTEGER NOT NULL,n_cols INTEGER NOT NULL,hash TEXT NOT NULL,settings_json TEXT,created_at TEXT NOT NULL,data_groups_json TEXT)",
         "CREATE TABLE IF NOT EXISTS dataset_columns (dataset_id TEXT NOT NULL,name TEXT NOT NULL,role TEXT NOT NULL DEFAULT 'indicator',scale_min REAL,scale_max REAL,reverse_coded INTEGER NOT NULL DEFAULT 0,label TEXT,PRIMARY KEY(dataset_id,name))",
         "CREATE TABLE IF NOT EXISTS dataset_values (dataset_id TEXT PRIMARY KEY,values_json TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS model_catalog (model_key TEXT PRIMARY KEY,name TEXT NOT NULL,model_type TEXT NOT NULL,dataset_id TEXT,position INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL)",
         "CREATE TABLE IF NOT EXISTS mga_reports (id TEXT PRIMARY KEY,report_type TEXT NOT NULL,title TEXT NOT NULL,model_key TEXT,dataset_id TEXT,spec_json TEXT,result_json TEXT NOT NULL,created_at TEXT NOT NULL)",
     ] {db.execute(sql,&[])?;}
     let ds_cols = db.query("PRAGMA table_info(datasets)", &[])?;
@@ -1065,7 +1137,7 @@ pub fn scenario(timestamp: String, actions: Vec<Value>) -> Result<Value, String>
         std::env::temp_dir().join(format!("statsem-native-store-{}", uuid::Uuid::new_v4())),
     );
     fs::create_dir(&directory.0).map_err(|e| e.to_string())?;
-    let store = Store::with_timestamp(directory.0.join("project.pls"), timestamp);
+    let store = Store::with_timestamp(directory.0.join("project.stsm"), timestamp);
     let mut results = Vec::new();
     for action in actions {
         let key = action["model_id"].as_str();
@@ -1115,7 +1187,7 @@ mod tests {
     fn hypotheses_persist_with_models_and_snapshots() {
         let directory = std::env::temp_dir().join(format!("statsem-hypotheses-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&directory).unwrap();
-        let store = Store::new(directory.join("study.pls"));
+        let store = Store::new(directory.join("study.stsm"));
         store.create("Study").unwrap();
         let path = r#"["path","A","B"]"#;
         let indirect = r#"["indirect","A","M","B"]"#;
@@ -1145,7 +1217,7 @@ mod tests {
     fn dataset_statistics_are_isolated_and_recoverable() {
         let directory = std::env::temp_dir().join(format!("statsem-dataset-results-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&directory).unwrap();
-        let store = Store::new(directory.join("study.pls")); store.create("Test").unwrap();
+        let store = Store::new(directory.join("study.stsm")); store.create("Test").unwrap();
         for (id, dataset) in [("first", "a"), ("second", "a"), ("other", "b")] {
             store.save_results(Results { algorithm: "dataset_statistics".into(), analysis_type: id.into(), dataset_id: Some(dataset.into()), model_id: Some(format!("dataset:{dataset}")), results: json!({"result":id}), ..Default::default() }).unwrap();
         }
@@ -1160,7 +1232,7 @@ mod tests {
     fn snapshot_retains_selected_analysis_and_calculation_model() {
         let directory = std::env::temp_dir().join(format!("statsem-analysis-snapshot-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&directory).unwrap();
-        let store = Store::new(directory.join("model.pls"));
+        let store = Store::new(directory.join("model.stsm"));
         store.create("Test").unwrap();
         let saved = store.save_snapshot(Snapshot {
             name: "PCA snapshot".into(),
@@ -1181,7 +1253,7 @@ mod tests {
     fn calculation_variants_are_separate_and_listed_newest_first() {
         let directory = std::env::temp_dir().join(format!("statsem-calculation-list-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&directory).unwrap();
-        let store = Store::new(directory.join("model.pls"));
+        let store = Store::new(directory.join("model.stsm"));
         store.create("Test").unwrap();
         let kinds = ["pls", "_saved_consistent_pls", "_saved_bootstrap", "_saved_consistent_bootstrap", "cta", "ipma", "predict", "pca", "_saved_mga", "_saved_consistent_mga", "_saved_permutation", "_saved_consistent_permutation"];
         for kind in kinds {
@@ -1198,7 +1270,7 @@ mod tests {
     fn replacing_active_results_preserves_prior_calculation_and_metadata() {
         let directory = std::env::temp_dir().join(format!("statsem-result-history-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&directory).unwrap();
-        let store = Store::new(directory.join("model.pls"));
+        let store = Store::new(directory.join("model.stsm"));
         store.create("Test").unwrap();
         store.save_results(Results { results: json!({"paths": [1]}), spec: json!({"name":"base"}), ..Default::default() }).unwrap();
         store.save_results(Results { results: json!({"bootstrap": {"samples": 500}}), ..Default::default() }).unwrap();
@@ -1214,7 +1286,7 @@ mod tests {
     fn renaming_dataset_preserves_values_and_metadata() {
         let directory = std::env::temp_dir().join(format!("statsem-dataset-rename-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&directory).unwrap();
-        let store = Store::new(directory.join("model.pls"));
+        let store = Store::new(directory.join("model.stsm"));
         store.create("Test").unwrap();
         store.save_dataset(Dataset { id: Some("grouped".into()), name: "Before".into(), columns: vec!["x".into()], rows: vec![vec![json!(3.5)]], parent_id: Some("parent".into()), kind: "derived".into(), derivation: json!({"operation":"filter"}), settings: json!({"key":"value"}), data_groups: Value::Null }).unwrap();
         store.rename_dataset("grouped", "After").unwrap();
@@ -1232,7 +1304,7 @@ mod tests {
     fn saving_an_analysis_preserves_legacy_untyped_base_results() {
         let directory = std::env::temp_dir().join(format!("statsem-result-legacy-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&directory).unwrap();
-        let store = Store::new(directory.join("model.pls"));
+        let store = Store::new(directory.join("model.stsm"));
         store.create("Test").unwrap();
         let db = store.connect().unwrap();
         db.execute(
@@ -1252,7 +1324,7 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("statsem-legacy-check-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&directory).unwrap();
-        let path = directory.join("legacy.pls");
+        let path = directory.join("legacy.stsm");
         let db = Connection::open(&path, true).unwrap();
         db.execute("CREATE TABLE raw_data(x REAL)", &[]).unwrap();
         db.execute("INSERT INTO raw_data VALUES (3.5)", &[])
@@ -1290,7 +1362,7 @@ mod tests {
     #[test]
     fn store_rejects_unexpanded_tilde_components() {
         let bad = Store {
-            path: PathBuf::from("/tmp/src-tauri/~/StatSEM/study.pls"),
+            path: PathBuf::from("/tmp/src-tauri/~/StatSEM/study.stsm"),
             fixed_time: None,
         };
         assert!(bad.create("Study").unwrap_err().contains("Unexpanded '~'"));
@@ -1304,7 +1376,7 @@ mod tests {
         let target_ws = directory.join("home/StatSEM/Workspaces/demo");
         fs::create_dir_all(legacy_ws.join("Archive")).unwrap();
         fs::write(legacy_ws.join("workspace.json"), br#"{"name":"demo"}"#).unwrap();
-        let src_pls = legacy_ws.join("Demo.pls");
+        let src_pls = legacy_ws.join("Demo.stsm");
         {
             let db = Connection::open(&src_pls, true).unwrap();
             schema(&db).unwrap();
@@ -1314,18 +1386,87 @@ mod tests {
             )
             .unwrap();
         }
-        fs::write(legacy_ws.join("Demo.pls-journal"), b"stale").unwrap();
+        fs::write(legacy_ws.join("Demo.stsm-journal"), b"stale").unwrap();
 
         copy_dir_without_journals(&legacy_ws, &target_ws).unwrap();
 
-        assert!(legacy_ws.join("Demo.pls").exists());
-        assert!(legacy_ws.join("Demo.pls-journal").exists());
+        assert!(legacy_ws.join("Demo.stsm").exists());
+        assert!(legacy_ws.join("Demo.stsm-journal").exists());
         assert!(target_ws.join("workspace.json").exists());
         assert!(target_ws.join("Archive").is_dir());
-        assert!(target_ws.join("Demo.pls").is_file());
-        assert!(!target_ws.join("Demo.pls-journal").exists());
-        let meta = Store::new(target_ws.join("Demo.pls")).metadata().unwrap();
+        assert!(target_ws.join("Demo.stsm").is_file());
+        assert!(!target_ws.join("Demo.stsm-journal").exists());
+        let meta = Store::new(target_ws.join("Demo.stsm")).metadata().unwrap();
         assert_eq!(meta["name"], "Demo");
         fs::remove_dir_all(directory).unwrap();
     }
+}
+
+
+fn vacuum_into(db: &Connection, destination: &Path) -> Result<(), String> {
+    if destination.exists() {
+        return Err("Destination study file already exists".into());
+    }
+    let target = destination.to_str().ok_or("Study path is not valid UTF-8")?;
+    db.execute("VACUUM INTO ?", &[json!(target)]).map(|_| ())
+}
+
+/// Tables a study file may contain. Anything else means it is not a StatSEM study.
+const STUDY_TABLES: &[&str] = &[
+    "metadata", "model_spec", "model_hypotheses", "results", "snapshots", "datasets",
+    "dataset_columns", "dataset_values", "mga_reports", "model_catalog",
+];
+
+/// Checks an untrusted file before it is imported: SQLite signature, structural
+/// integrity, the expected StatSEM tables only, and no triggers or views (which
+/// could run SQL when the study is later written).
+pub fn validate_study_file(path: &Path) -> Result<(), String> {
+    use std::io::Read;
+    let meta = fs::symlink_metadata(path).map_err(|_| "Study file not found".to_string())?;
+    if !meta.is_file() {
+        return Err("The selected item is not a study file".into());
+    }
+    let mut header = [0u8; 16];
+    fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .map_err(|_| "This file is not a StatSEM study".to_string())?;
+    if &header != b"SQLite format 3\0" {
+        return Err("This file is not a StatSEM study".into());
+    }
+    let db = Connection::open_read_only(path)?;
+    let check = db.query("PRAGMA quick_check", &[])?;
+    if check.len() != 1 || check[0][0] != "ok" {
+        return Err("The study file is damaged and cannot be imported".into());
+    }
+    let objects = db.query("SELECT type,name FROM sqlite_master", &[])?;
+    let mut tables = Vec::new();
+    for row in &objects {
+        let (kind, name) = (row[0].as_str().unwrap_or(""), row[1].as_str().unwrap_or(""));
+        match kind {
+            "table" if name.starts_with("sqlite_") => {}
+            "table" if STUDY_TABLES.contains(&name) => tables.push(name.to_owned()),
+            "index" => {}
+            _ => return Err("The study file contains unexpected content and was not imported".into()),
+        }
+    }
+    for required in ["metadata", "model_spec", "datasets"] {
+        if !tables.iter().any(|t| t == required) {
+            return Err("This file is not a StatSEM study".into());
+        }
+    }
+    Ok(())
+}
+
+/// Copies a validated study into place as a fresh, compact file and upgrades its schema.
+pub fn import_study_copy(source: &Path, destination: &Path) -> Result<Store, String> {
+    validate_study_file(source)?;
+    let db = Connection::open_read_only(source)?;
+    vacuum_into(&db, destination)?;
+    drop(db);
+    let store = Store::new(destination);
+    if let Err(error) = store.metadata() {
+        let _ = fs::remove_file(destination);
+        return Err(error);
+    }
+    Ok(store)
 }

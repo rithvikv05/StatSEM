@@ -31,7 +31,7 @@ The initial inspection found 112 FastAPI route declarations in `backend/main.py`
 | Groups and segmentation | `cta.py`, `micom.py`, `mga.py`, `fimix.py`, `pos.py`, `otg.py`, `ex_post.py` | Tetrads, permutations, group inference, segmentation, follow-up analyses |
 | Other analyses | `copula.py`, `nca.py`, `predict.py`, `power.py` | Ranking transforms, NCA, prediction, power and sample size |
 | CB-SEM (deferred; excluded) | `engine/cbsem/algorithm.py` | Preserve Python source; no current Rust implementation requirement |
-| Persistence | `project_io.py`, `workspace_io.py`, `settings_io.py` | SQLite `.pls` projects, schema migration, workspace files, snapshots, archives, move/copy/import/export |
+| Persistence | `project_io.py`, `workspace_io.py`, `settings_io.py` | SQLite `.stsm` projects, schema migration, workspace files, snapshots, archives, move/copy/import/export |
 | Interoperability | `smartpls_importer.py` | SmartPLS file detection/import and workspace conversion |
 | Reporting | `reporting/tables.py`, `templates.py`, `narrative.py`, `pdf_export.py` | Tables, narrative wording, formatting, PDF layout and exports |
 | Licensing | `license_guard.py`, `src-tauri/src/license/` | Existing token validation, feature gates and error semantics |
@@ -153,7 +153,7 @@ Gate: every analysis module and option branch has passing fixtures, with no sile
 
 ## 10. Milestone H: storage, licensing, interoperability and reporting
 
-Develop storage compatibility alongside algorithm work, but cut over writes only after round-trip gates pass. Preserve `.pls` SQLite schema version 2.0, legacy migrations, metadata, dataset/column tables, model/result scoping, snapshots and workspace JSON. Test Python-write/Rust-read and Rust-write/Python-read on disposable copies. Preserve timestamps, ID remapping, collision handling, dataset bindings and archive/move/copy behavior. Match SQL quoting and null/type conversions. Use transactions and safe file replacement without changing observable format.
+Develop storage compatibility alongside algorithm work, but cut over writes only after round-trip gates pass. Preserve `.stsm` SQLite schema version 2.0, legacy migrations, metadata, dataset/column tables, model/result scoping, snapshots and workspace JSON. Test Python-write/Rust-read and Rust-write/Python-read on disposable copies. Preserve timestamps, ID remapping, collision handling, dataset bindings and archive/move/copy behavior. Match SQL quoting and null/type conversions. Use transactions and safe file replacement without changing observable format.
 
 Port SmartPLS detection/import using the existing eight reference JSON files and actual source import fixtures. Verify imported diagrams, model IDs, scales, paths and dataset bindings, not only estimates.
 

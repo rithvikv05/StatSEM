@@ -60,7 +60,7 @@ Each item lists the change, then the acceptance test. Items are ordered by risk 
 
 ### P0-3 · Filesystem path policy (F2, T3) — ✅ done 15 Dec
 
-> Implemented: `workspace_entry` accepts only `<name>.stsm|.pls` or `Archive/<name>…` inside the workspace (no absolute, `..`, drive/stream `:`, or symlinks); tampered entries are dropped when `workspace.json` loads; delete/archive/restore act only on registered entries and refuse to overwrite; `workspace.json` written atomically; study file names avoid Windows device names and are capped at 120 chars. User-chosen workspace/study locations remain unrestricted by design (the session token is the guard). Remaining: legacy `~` migration review, Windows UNC/case tests on a Windows machine.
+> Implemented: `workspace_entry` accepts only `<name>.stsm` or `Archive/<name>.stsm` inside the workspace (no absolute, `..`, drive/stream `:`, or symlinks); tampered entries are dropped when `workspace.json` loads; delete/archive/restore act only on registered entries and refuse to overwrite; `workspace.json` written atomically; study file names avoid Windows device names and are capped at 120 chars. User-chosen workspace/study locations remain unrestricted by design (the session token is the guard). Remaining: legacy `~` migration review, Windows UNC/case tests on a Windows machine.
 
 1. Inventory every route that accepts a path and classify: read, create, write, delete.
 2. Canonicalize paths and reject: relative paths, `..` after normalization, symlinks escaping the target, device/UNC paths on Windows, system directories.
@@ -113,7 +113,7 @@ Each item lists the change, then the acceptance test. Items are ordered by risk 
 1. **Windows (primary beta target):** build the MSI/NSIS installer on Windows; per-user install; WebView2 bootstrapper strategy chosen; sidecar spawned without a console window; Windows path handling tested (drive letters, `\\?\` and UNC paths, reserved names `CON/NUL/...`, case-insensitive comparisons, OneDrive-synced folders); Windows Defender/SmartScreen behaviour checked. Authenticode code signing **deferred** (owner decision) — beta testers will see a SmartScreen warning; document this.
 2. macOS: Developer ID signing + notarization **deferred** (owner decision, no Apple account yet).
 2. Release profile: `panic` behavior reviewed, debug symbols stripped, `overflow-checks` considered for numeric code.
-3. Ensure `gpower/`, sample `.pls`, `report/` and test fixtures are not bundled (inspect the built `.app`).
+3. Ensure `gpower/`, sample studies, `report/` and test fixtures are not bundled (inspect the built `.app`).
 4. Update mechanism (if any) uses signed updates only.
 - **Accept:** clean install/uninstall on a fresh Windows 10 and 11 VM; bundle content listing reviewed; no stray backend process after uninstall.
 

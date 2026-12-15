@@ -2,6 +2,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App.tsx'
 import { initializeBackend } from './utils/api.ts'
+import { startCatalogSync } from './utils/study-catalog.ts'
 import { invoke } from '@tauri-apps/api/core'
 import './index.css'
 import './styles.css'
@@ -27,6 +28,7 @@ const prepareDesktopPlatform = async () => {
 }
 
 Promise.all([initializeBackend(), prepareDesktopPlatform()]).then(() => {
+  startCatalogSync()
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <App />

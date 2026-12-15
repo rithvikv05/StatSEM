@@ -3,7 +3,7 @@
 ## 1. Overview & Current Architecture
 The backend is a FastAPI application supporting desktop PLS-SEM and CB-SEM estimation.
 - **Root Entrypoint**: `backend/main.py`
-- **Project File I/O**: `backend/project_io.py` using SQLite database (`.pls` file extension)
+- **Project File I/O**: `backend/project_io.py` using SQLite database (`.stsm` file extension)
 - **Model Spec Definition**: `backend/model_spec.py` (Pydantic models)
 - **Model Validation**: `backend/model_validator.py` (DAG cycle detection, entity integrity)
 - **PLS Engine**:
@@ -24,13 +24,13 @@ The backend is a FastAPI application supporting desktop PLS-SEM and CB-SEM estim
 8. `POST /project/delete-data`: Drop `raw_data` table and clear metadata.
 9. `GET /project/load-data`: Read `raw_data` table and column names.
 10. `GET /project/metadata`: Read project key-value metadata.
-11. `GET /project/recent`: List recently opened `.pls` projects.
-12. `POST /workspace/create`: Create new workspace folder with `.pls-workspace.json`.
+11. `GET /project/recent`: List recently opened `.stsm` projects.
+12. `POST /workspace/create`: Create new workspace folder with `workspace.json`.
 13. `POST /workspace/open`: Open existing workspace.
 14. `GET /workspace/recent`: List recent workspaces.
-15. `POST /workspace/add-project`: Create and add `.pls` project to workspace.
+15. `POST /workspace/add-project`: Create and add `.stsm` project to workspace.
 16. `POST /workspace/remove-project`: Detach project from workspace JSON.
-17. `POST /workspace/delete-project`: Remove project and delete `.pls` file.
+17. `POST /workspace/delete-project`: Remove project and delete `.stsm` file.
 18. `POST /workspace/delete`: Delete entire workspace folder.
 19. `POST /model/validate`: Validate `ModelSpec` against dataset columns.
 20. `POST /project/save-snapshot`: Save snapshot of model spec, results, and diagram layout.
@@ -41,7 +41,7 @@ The backend is a FastAPI application supporting desktop PLS-SEM and CB-SEM estim
 25. `POST /project/save-model`: Save model spec & diagram layout (scoped to `model_id`).
 26. `GET /project/load-model`: Load model spec & layout by `model_id`.
 27. `POST /project/duplicate-model`: Duplicate model spec and results within project.
-28. `POST /project/duplicate`: Clone entire `.pls` project file.
+28. `POST /project/duplicate`: Clone entire `.stsm` project file.
 29. `POST /project/remap-model-ids`: Update `model_key` references in sqlite.
 30. `POST /workspace/duplicate`: Clone workspace directory.
 31. `POST /project/run-pls`: Execute PLS estimation and save results.

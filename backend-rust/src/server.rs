@@ -329,39 +329,36 @@ pub(crate) fn spec(body: &Value, query: &HashMap<String, String>) -> Result<Valu
 fn workspace_file(path: &Path) -> PathBuf {
     path.join("workspace.json")
 }
-/// Validates a project entry from `workspace.json` or a request and returns its
-/// location. Only `<name>.stsm` / `.pls` (legacy), optionally under `Archive/`, inside the workspace
-/// folder are accepted, so a shared or edited workspace file cannot point the
-/// app at (or make it move/delete) anything outside that folder.
+/// Resolves a study entry from `workspace.json` or a request inside `folder`.
+/// Only `<name>.stsm` or `Archive/<name>.stsm` is accepted (no absolute paths,
+/// `..`, drive or stream syntax, or symlinks), so a shared or edited workspace
+/// file cannot point the app at, or make it move or delete, anything outside.
 fn workspace_entry(folder: &Path, entry: &str) -> Result<PathBuf, String> {
-    let invalid = || format!("Invalid project location in workspace: {entry}");
-    if entry.is_empty() || entry.contains(':') || entry.contains('\0') {
-        return Err(invalid());
-    }
-    let parts: Vec<_> = Path::new(entry).components().collect();
-    let names: Vec<&str> = parts
-        .iter()
-        .map(|c| match c {
-            std::path::Component::Normal(part) => part.to_str().ok_or_else(invalid),
-            _ => Err(invalid()),
-        })
-        .collect::<Result<_, _>>()?;
-    let file = match names.as_slice() {
-        [file] => file,
-        ["Archive", file] => file,
-        _ => return Err(invalid()),
-    };
-    // `.pls` is the study extension used by earlier StatSEM builds.
-    let lower = file.to_ascii_lowercase();
-    let stem = lower.strip_suffix(".stsm").or_else(|| lower.strip_suffix(".pls"));
-    if stem.is_none_or(str::is_empty) {
-        return Err(invalid());
-    }
-    let path = folder.join(names.join(std::path::MAIN_SEPARATOR_STR));
+    let parts = crate::study_io::study_entry_parts(entry)?;
+    let path = folder.join(parts.join(std::path::MAIN_SEPARATOR_STR));
     if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        return Err(invalid());
+        return Err(format!("Invalid study location: {entry}"));
     }
     Ok(path)
+}
+
+pub(crate) fn read_workspace(path: &Path) -> Result<Value, String> {
+    workspace(path)
+}
+pub(crate) fn write_workspace(path: &Path, data: &Value) -> Result<(), String> {
+    save_workspace(path, data)
+}
+pub(crate) fn safe_study_name(name: &str) -> String {
+    safe_name(name)
+}
+pub(crate) fn create_workspace(folder: &Path, name: &str) -> Result<Value, String> {
+    if folder.join("workspace.json").exists() {
+        return Err("A workspace already exists in this folder".into());
+    }
+    let data = json!({"name":name,"created_at":now(),"modified_at":now(),"projects":[],"archived_projects":[]});
+    save_workspace(folder, &data)?;
+    fs::create_dir_all(folder.join("Archive")).map_err(|e| e.to_string())?;
+    Ok(data)
 }
 
 fn workspace(path: &Path) -> Result<Value, String> {
@@ -418,9 +415,7 @@ fn route(
             let name = text(&body, query, "name")
                 .filter(|s| !s.trim().is_empty())
                 .ok_or("name is required")?;
-            let data = json!({"name":name,"created_at":now(),"modified_at":now(),"projects":[],"archived_projects":[]});
-            save_workspace(&folder, &data)?;
-            fs::create_dir_all(folder.join("Archive")).map_err(|e| e.to_string())?;
+            let data = create_workspace(&folder, &name)?;
             let folder = canonicalize_or_normalize(&folder);
             Ok(json!({"status":"success","path":folder,"workspace":data}))
         }
@@ -465,6 +460,48 @@ fn route(
             Ok(json!({"status":"success","path":canonicalize_or_normalize(&path)}))
         }
         ("GET", "/project/metadata") => project(&body, query)?.metadata(),
+        ("GET", "/project/catalog") => project(&body, query)?.catalog(),
+        ("POST", "/project/catalog") => {
+            let models = body["models"].as_array().ok_or("models are required")?;
+            project(&body, query)?.save_catalog(&body["study"], models)
+        }
+        ("POST", "/workspace/detect_folder") => {
+            Ok(crate::study_io::detect(&resolved_text_path(&body, query, "folder_path", "folder_path is required")?))
+        }
+        ("POST", "/project/export-zip") => crate::study_io::export_study_zip(
+            &resolved_text_path(&body, query, "path", "path is required")?,
+            &resolved_text_path(&body, query, "out_path", "out_path is required")?,
+        ),
+        ("POST", "/workspace/export-zip") => crate::study_io::export_workspace_zip(
+            &resolved_text_path(&body, query, "workspace_path", "workspace_path is required")?,
+            &resolved_text_path(&body, query, "out_path", "out_path is required")?,
+        ),
+        ("POST", "/project/import-file") => crate::study_io::import_study_file(
+            &resolved_text_path(&body, query, "file_path", "file_path is required")?,
+            &resolved_text_path(&body, query, "workspace_dir", "workspace_dir is required")?,
+        ),
+        ("POST", "/project/import-zip") => crate::study_io::import_study_zip(
+            &resolved_text_path(&body, query, "zip_path", "zip_path is required")?,
+            &resolved_text_path(&body, query, "workspace_dir", "workspace_dir is required")?,
+        ),
+        ("POST", "/workspace/import-zip") => crate::study_io::import_workspace_zip(
+            &resolved_text_path(&body, query, "zip_path", "zip_path is required")?,
+            &match text(&body, query, "target_parent_folder") {
+                Some(raw) => resolve_user_path(&raw)?,
+                None => default_workspaces_folder()?,
+            },
+        ),
+        ("POST", "/project/smartpls/detect") => {
+            Ok(crate::study_io::detect(&resolved_text_path(&body, query, "folder_path", "folder_path is required")?))
+        }
+        ("POST", "/project/smartpls/import") => crate::study_io::import_smartpls_project(
+            &resolved_text_path(&body, query, "folder_path", "folder_path is required")?,
+            &resolved_text_path(&body, query, "target_workspace_folder", "Choose a workspace first")?,
+        ),
+        ("POST", "/workspace/smartpls/import") => crate::study_io::import_smartpls_workspace(
+            &resolved_text_path(&body, query, "folder_path", "folder_path is required")?,
+            &default_workspaces_folder()?,
+        ),
         ("POST", "/project/save-gsca-score-dataset") => save_gsca_scores(&body,query),
         ("GET", "/project/datasets") => Ok(json!({"datasets":project(&body,query)?.datasets()?})),
         ("GET", "/project/load-data") => {
@@ -795,6 +832,9 @@ fn delete_archived_project(query: &HashMap<String, String>, body: &Value) -> Res
     ws["modified_at"] = json!(now());
     save_workspace(&folder, &ws)?;
     Ok(json!({"status":"deleted","workspace":ws}))
+}
+fn default_workspaces_folder() -> Result<PathBuf, String> {
+    Ok(canonicalize_or_normalize(&user_home_dir()?).join("StatSEM").join("Workspaces"))
 }
 fn archive_root() -> Result<PathBuf, String> {
     let home = user_home_dir()?;
@@ -1483,11 +1523,11 @@ mod tests {
     fn workspace_entries_cannot_escape_the_workspace_folder() {
         let folder = std::env::temp_dir().join(format!("statsem-ws-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&folder).unwrap();
-        for good in ["Study.stsm", "Archive/Study.stsm", "a b-c_1.STSM", "Legacy.pls", "Archive/Old.PLS"] {
+        for good in ["Study.stsm", "Archive/Study.stsm", "a b-c_1.STSM"] {
             assert!(workspace_entry(&folder, good).is_ok(), "{good}");
         }
         for bad in ["../x.stsm", "/etc/passwd", "/tmp/x.stsm", "Archive/../../x.stsm", "sub/x.stsm",
-            "x.txt", ".stsm", ".pls", "C:x.stsm", "x.stsm:stream", "", "Archive/a/b.stsm", "./x.stsm"] {
+            "x.txt", ".stsm", "x.pls", "C:x.stsm", "x.stsm:stream", "", "Archive/a/b.stsm", "./x.stsm"] {
             assert!(workspace_entry(&folder, bad).is_err(), "{bad}");
         }
         #[cfg(unix)]
@@ -1590,7 +1630,7 @@ mod tests {
     fn cbsem_routes_use_project_data_and_persist_distinct_analyses() {
         let base = std::env::temp_dir().join(format!("statsem-cbsem-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&base).unwrap();
-        let path = base.join("model.pls");
+        let path = base.join("model.stsm");
         let store = Store::new(&path);
         store.create("CB-SEM validation").unwrap();
         let mut rng = crate::rng::Pcg64::from_optional_seed(Some(22)).unwrap();
@@ -1635,7 +1675,7 @@ mod tests {
     fn pca_analysis_is_saved_as_a_distinct_result() {
         let base = std::env::temp_dir().join(format!("statsem-pca-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&base).unwrap();
-        let path = base.join("model.pls");
+        let path = base.join("model.stsm");
         let store = Store::new(&path);
         store.create("Test").unwrap();
         let body = json!({"project_path":path,"model_id":"default","columns":["x","y"],"rows":[[1,2],[2,4],[3,6],[4,8]],"spec":{"constructs":[{"id":"A","name":"Alpha","indicators":["x","y"]}],"paths":[]}});
@@ -1651,7 +1691,7 @@ mod tests {
     fn ordinal_pls_endpoint_saves_restricted_results() {
         let base = std::env::temp_dir().join(format!("statsem-ordinal-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&base).unwrap();
-        let path = base.join("model.pls");
+        let path = base.join("model.stsm");
         let store = Store::new(&path); store.create("Test").unwrap();
         let mut rows = Vec::new();
         for (a,b,n) in [(0,0,30),(0,1,20),(1,0,20),(1,1,30)] { for _ in 0..n { rows.push(json!([a,b])); } }
@@ -1671,7 +1711,7 @@ mod tests {
     #[test]
     fn experimental_segmentation_endpoints_save_distinct_results() {
         let base=std::env::temp_dir().join(format!("statsem-segments-{}",uuid::Uuid::new_v4()));
-        fs::create_dir_all(&base).unwrap(); let path=base.join("model.pls");
+        fs::create_dir_all(&base).unwrap(); let path=base.join("model.stsm");
         let store=Store::new(&path); store.create("Test").unwrap();
         let rows:Vec<_>=(0..30).map(|i| { let x=(i/2) as f64; let y=(if i%2==0 {x} else {-x})+0.1*(i as f64*0.7).sin(); json!([x,y]) }).collect();
         let mut body=json!({"project_path":path,"model_id":"default","columns":["x","y"],"rows":rows,"spec":{"constructs":[{"id":"X","indicators":["x"]},{"id":"Y","indicators":["y"]}],"paths":[{"from":"X","to":"Y"}]},"settings":{"missing_treatment":"none"},"options":{"segments":1,"starts":1}});
@@ -1689,7 +1729,7 @@ mod tests {
     fn result_lookup_keeps_base_and_analysis_results_separate() {
         let base = std::env::temp_dir().join(format!("statsem-results-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&base).unwrap();
-        let path = base.join("model.pls");
+        let path = base.join("model.stsm");
         let store = Store::new(&path);
         store.create("Test").unwrap();
         store.save_results(Results { results: json!({"kind":"base"}), ..Default::default() }).unwrap();
@@ -1711,7 +1751,7 @@ mod tests {
     fn bootstrap_creates_the_matching_pls_result_when_run_first() {
         let base = std::env::temp_dir().join(format!("statsem-bootstrap-save-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&base).unwrap();
-        let path = base.join("model.pls");
+        let path = base.join("model.stsm");
         let store = Store::new(&path);
         store.create("Test").unwrap();
         let columns = vec!["a1", "a2", "a3", "b1", "b2", "b3"];
@@ -1761,7 +1801,7 @@ mod tests {
     fn run_pls_uses_consistent_estimation_when_requested() {
         let base = std::env::temp_dir().join(format!("statsem-consistent-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&base).unwrap();
-        let path = base.join("model.pls");
+        let path = base.join("model.stsm");
         Store::new(&path).create("Test").unwrap();
         let columns = vec!["a1", "a2", "a3", "b1", "b2", "b3"];
         let rows: Vec<Vec<f64>> = (0..48).map(|i| {

@@ -41,6 +41,7 @@ pub mod project_store;
 pub mod python_json;
 pub mod quadratic;
 pub mod rng;
+pub mod study_io;
 pub mod server;
 pub mod sort;
 pub mod sqlite;

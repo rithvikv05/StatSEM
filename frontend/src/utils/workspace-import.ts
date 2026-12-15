@@ -1,6 +1,6 @@
 import { api } from './api';
 import { useStore } from '../store';
-import { processData } from './dataset-parser';
+import { hydrateImportedStudies } from './study-catalog';
 
 type CreateWorkspaceWithProjectListener = (projectPath: string, projectName?: string) => void;
 let createWsWithProjectListener: CreateWorkspaceWithProjectListener | null = null;
@@ -81,45 +81,7 @@ export async function promptOpenWorkspaceFolder(targetType: 'folder' | 'zip' = '
           path: wsPath,
         });
       }
-      if (res.studies && res.studies.length > 0) {
-        for (const s of res.studies) {
-          state.addStudy({
-            id: s.id,
-            workspaceId: wsPath,
-            name: s.name,
-            type: s.type || 'PLS-SEM',
-            description: s.description || '',
-            lastModified: s.lastModified || 'Just now',
-            path: s.path,
-            createdAt: s.createdAt,
-            isArchived: s.isArchived || false,
-            archivedAt: s.archivedAt,
-          });
-          try {
-            const dRes = await api.loadProjectData(s.path);
-            if (dRes?.rows && dRes?.columns) {
-              const parsed = processData(dRes.dataset_name || s.name, dRes.columns, dRes.rows);
-              parsed.id = dRes.id;
-              parsed.dataGroups = dRes.dataGroups || dRes.data_groups || [];
-              state.setStudyDataset(s.id, parsed);
-            }
-          } catch (e) {
-            console.warn('Could not load data for study', s.name, e);
-          }
-        }
-        state.setActiveStudy(res.studies[0].id);
-      }
-      if (res.models && res.models.length > 0) {
-        for (const m of res.models) {
-          state.addModel({
-            id: m.id,
-            studyId: m.studyId,
-            name: m.name,
-            type: m.type || 'PLS-SEM',
-            lastModified: 'Just now',
-          });
-        }
-      }
+      await hydrateImportedStudies(res, wsPath);
       state.setActiveWorkspace(wsPath);
       state.openTab({
         type: 'workspace',
@@ -166,63 +128,24 @@ export async function promptOpenWorkspaceFolder(targetType: 'folder' | 'zip' = '
         alert(`Failed to import workspace: ${res.error}`);
         return;
       }
+      // The SmartPLS folder is left untouched; a new StatSEM workspace holds the studies.
+      const wsPath = res.workspace?.path;
+      if (!wsPath) {
+        alert('The SmartPLS workspace could not be imported.');
+        return;
+      }
       const wsName = res.workspace?.name || detection.name || 'Workspace';
       const state = useStore.getState();
-      const existing = state.workspaces.find(w => w.path === selectedPath);
-      if (!existing) {
-        state.addWorkspace({
-          id: selectedPath,
-          name: wsName,
-          path: selectedPath,
-        });
+      if (!state.workspaces.some(w => w.path === wsPath)) {
+        state.addWorkspace({ id: wsPath, name: wsName, path: wsPath });
       }
-      if (res.studies && res.studies.length > 0) {
-        for (const s of res.studies) {
-          state.addStudy({
-            id: s.id,
-            workspaceId: selectedPath,
-            name: s.name,
-            type: s.type || 'PLS-SEM',
-            description: s.description || '',
-            lastModified: 'Just now',
-            path: s.path,
-            createdAt: s.createdAt,
-          });
-          try {
-            const dRes = await api.loadProjectData(s.path);
-            if (dRes?.rows && dRes?.columns) {
-              const parsed = processData(dRes.dataset_name || s.name, dRes.columns, dRes.rows);
-              parsed.id = dRes.id;
-              parsed.dataGroups = dRes.dataGroups || dRes.data_groups || [];
-              state.setStudyDataset(s.id, parsed);
-            }
-          } catch (e) {
-            console.warn('Could not load data for study', s.name, e);
-          }
-        }
-        state.setActiveStudy(res.studies[0].id);
-      }
-      if (res.models && res.models.length > 0) {
-        for (const m of res.models) {
-          state.addModel({
-            id: m.id,
-            studyId: m.studyId,
-            name: m.name,
-            type: m.type || 'PLS-SEM',
-            lastModified: 'Just now',
-          });
-        }
-      }
-      state.setActiveWorkspace(selectedPath);
-      state.openTab({
-        type: 'workspace',
-        title: wsName,
-        workspaceId: selectedPath,
-      });
+      await hydrateImportedStudies(res, wsPath);
+      state.setActiveWorkspace(wsPath);
+      state.openTab({ type: 'workspace', title: wsName, workspaceId: wsPath });
       return;
     }
 
-    // 4. Project Archive (.zip) or Project Folder (.pls or .splsm)
+    // 4. Study file (.stsm), study archive (.zip) or SmartPLS project folder
     if (detection.kind === 'smartpls_project' || detection.kind === 'cspls_project') {
       if (createWsWithProjectListener) {
         createWsWithProjectListener(selectedPath, detection.project_name);

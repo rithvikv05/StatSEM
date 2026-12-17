@@ -20,3 +20,8 @@ dist-ssr/
 .idea/
 __pycache__/
 *.pyc
+
+# Supabase CLI local state
+/cloud/supabase/.temp/
+/cloud/supabase/.branches/
+/web/.vercel/

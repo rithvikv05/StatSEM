@@ -45,9 +45,15 @@ pub fn serve(host: &str, port: u16) -> Result<(), String> {
     let listener = TcpListener::bind((host, port)).map_err(|e| e.to_string())?;
     // The desktop shell keeps our stdin open for its whole life. When it exits
     // or crashes, the pipe closes and the engine stops instead of lingering.
+    // The same pipe carries subscription license updates (`LICENSE ...` lines).
     if std::env::var("STATSEM_EXIT_WITH_PARENT").is_ok_and(|v| v == "1") {
         thread::spawn(|| {
-            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            let mut line = String::new();
+            let mut stdin = std::io::stdin().lock();
+            while stdin.read_line(&mut line).is_ok_and(|read| read > 0) {
+                apply_license_line(&line, crate::license_token::PUBLIC_KEY);
+                line.clear();
+            }
             std::process::exit(0);
         });
     }
@@ -56,6 +62,11 @@ pub fn serve(host: &str, port: u16) -> Result<(), String> {
         token: new_session_token(),
         port: bound_port,
         allow_dev_origin: std::env::var("STATSEM_ALLOW_DEV_ORIGIN").is_ok_and(|v| v == "1"),
+        // Development escape hatch for running the engine without the desktop
+        // shell. Release desktop builds always remove this variable.
+        // The development switch only works in builds made with the dev key.
+        enforce_license: crate::license_token::IS_PRODUCTION_KEY
+            || !std::env::var("STATSEM_LICENSE_DISABLED").is_ok_and(|v| v == "1"),
     });
     // The token travels only over the parent's stdout pipe: never argv, files or logs.
     println!("STATSEM_READY http://127.0.0.1:{bound_port} {}", session.token);
@@ -113,6 +124,73 @@ struct Session {
     port: u16,
     /// Set by the desktop shell only for `tauri dev`, which serves the UI from Vite.
     allow_dev_origin: bool,
+    /// Analyses need a valid subscription license (see `requires_license`).
+    enforce_license: bool,
+}
+
+// ─── Subscription license ───────────────────────────────────────────────
+// The desktop shell writes `LICENSE <signed token>` (or `LICENSE -` to lock)
+// lines to our stdin whenever the subscription state changes. The engine
+// verifies the signature itself, so editing the UI cannot unlock analyses.
+
+/// The last verified license: (valid_until, issued_at) in unix seconds, plus a
+/// monotonic deadline. Setting the computer's clock back or freezing it moves
+/// the wall clock but not the monotonic one, so the license still runs out.
+static LICENSE_WINDOW: Mutex<Option<(u64, u64, std::time::Instant)>> = Mutex::new(None);
+
+fn license_active() -> bool {
+    let window = *LICENSE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+    let now = crate::license_token::unix_now();
+    window.is_some_and(|(valid_until, issued_at, deadline)| {
+        now <= valid_until
+            && now + crate::license_token::CLOCK_SKEW_SECONDS >= issued_at
+            && std::time::Instant::now() <= deadline
+    })
+}
+
+/// Monotonic deadline for a license applied now: the time left by the wall
+/// clock, counted from no earlier than the moment it was issued.
+fn monotonic_deadline(valid_until: u64, issued_at: u64) -> std::time::Instant {
+    let now = crate::license_token::unix_now();
+    let remaining = valid_until.saturating_sub(now.max(issued_at));
+    std::time::Instant::now() + std::time::Duration::from_secs(remaining)
+}
+
+/// Applies one control line from the shell. Returns false for unknown lines.
+fn apply_license_line(line: &str, public_key: &str) -> bool {
+    let Some(value) = line.trim().strip_prefix("LICENSE ") else {
+        return false;
+    };
+    let window = if value == "-" {
+        None
+    } else {
+        crate::license_token::verify_with_key(value, public_key)
+            .ok()
+            .map(|claims| (claims.valid_until, claims.iat, monotonic_deadline(claims.valid_until, claims.iat)))
+    };
+    *LICENSE_WINDOW.lock().unwrap_or_else(|e| e.into_inner()) = window;
+    true
+}
+
+/// Endpoints that keep working without a subscription: health, workspace
+/// management and project open/save/import/export. Everything else (analyses,
+/// bootstrap, power, MGA, data derivation, statistics) needs a license, so
+/// endpoints added later are protected by default.
+fn requires_license(path: &str) -> bool {
+    const FREE_PROJECT_ROUTES: &[&str] = &[
+        "open", "metadata", "catalog", "datasets", "load-data", "load-model", "load-results",
+        "analysis-list", "hypotheses", "list-snapshots", "get-snapshot", "bootstrap-status",
+        "bootstrap-cancel", "save-model", "save-results", "save-snapshot", "save-data-json",
+        "delete-data", "delete-snapshot", "duplicate-model", "rename-data", "rename-model",
+        "export-zip", "import-zip", "import-dataset", "import-file", "create-model-from-snapshot",
+        "smartpls/detect", "smartpls/import",
+    ];
+    if matches!(path, "/" | "/health") || path.starts_with("/workspace/") {
+        return false;
+    }
+    !path
+        .strip_prefix("/project/")
+        .is_some_and(|route| FREE_PROJECT_ROUTES.contains(&route))
 }
 
 /// 244 bits from the operating system CSPRNG (UUID v4 uses `getrandom`).
@@ -215,6 +293,16 @@ fn handle(mut stream: TcpStream, session: &Session) -> Result<(), String> {
     if !authorized {
         return reject_http(&mut stream, "401 Unauthorized", "Missing or invalid session token");
     }
+    // Without a live subscription the user can still open, save and export
+    // their work, but not run analyses. Checked before reading the body.
+    let request_path = target.split_once('?').map_or(target.as_str(), |(path, _)| path);
+    if session.enforce_license && requires_license(request_path) && !license_active() {
+        let body = json!({
+            "error": "subscription_required",
+            "message": "Your StatSEM subscription is not active. Renew it to run analyses."
+        });
+        return write_response(&mut stream, 402, body.to_string().as_bytes(), origin.as_deref());
+    }
     // Authorized clients may upload large datasets over loopback.
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(120)));
     let length = length.unwrap_or(0);
@@ -247,7 +335,7 @@ fn handle(mut stream: TcpStream, session: &Session) -> Result<(), String> {
 }
 
 fn write_response(stream: &mut TcpStream, status: u16, response: &[u8], origin: Option<&str>) -> Result<(), String> {
-    let reason = match status { 200 => "OK", 204 => "No Content", _ => "Bad Request" };
+    let reason = match status { 200 => "OK", 204 => "No Content", 402 => "Payment Required", _ => "Bad Request" };
     write!(stream,"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nAccess-Control-Allow-Methods: GET, POST, PATCH, OPTIONS\r\nAccess-Control-Max-Age: 600\r\nContent-Length: {}\r\nConnection: close\r\n",response.len()).map_err(|e|e.to_string())?;
     if let Some(origin) = origin {
         write!(
@@ -1509,7 +1597,7 @@ mod tests {
     fn raw_call(allow_dev_origin: bool, request: impl FnOnce(u16, &str) -> String) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let session = Session { token: new_session_token(), port, allow_dev_origin };
+        let session = Session { token: new_session_token(), port, allow_dev_origin, enforce_license: false };
         let text = request(port, &session.token);
         let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
         client.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
@@ -1971,5 +2059,87 @@ mod tests {
             canon_ws.join("StudyOne.stsm").to_string_lossy().as_ref()
         );
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn analyses_need_a_license_but_saving_and_exporting_do_not() {
+        for free in ["/", "/health", "/workspace/open", "/workspace/export-zip", "/project/open",
+            "/project/save-model", "/project/load-results", "/project/export-zip", "/project/bootstrap-status"] {
+            assert!(!requires_license(free), "{free} should stay available");
+        }
+        for paid in ["/analysis/pls", "/analysis/cbsem", "/project/run-pls", "/project/bootstrap-start",
+            "/power/calculate", "/power/table", "/mga/run", "/data/derive", "/dataset/statistics",
+            "/model/validate", "/project/dataset-statistics", "/project/save-gsca-score-dataset",
+            "/project/", "/project/open/../run-pls", "/something-new"] {
+            assert!(requires_license(paid), "{paid} should need a license");
+        }
+    }
+
+    #[test]
+    fn license_deadline_ignores_clock_changes() {
+        let now = crate::license_token::unix_now();
+        let left = |deadline: std::time::Instant| deadline.saturating_duration_since(std::time::Instant::now()).as_secs();
+        // Normal: time left by the wall clock.
+        assert!((3598..=3600).contains(&left(monotonic_deadline(now + 3600, now - 60))));
+        // Clock set back a day after issuing: the license still only lasts
+        // valid_until - issued_at, not a day longer.
+        assert!((3598..=3600).contains(&left(monotonic_deadline(now + 86_400 + 3600, now + 86_400))));
+        // Already over.
+        assert_eq!(left(monotonic_deadline(now - 1, now - 100)), 0);
+    }
+
+    #[test]
+    fn license_lines_unlock_and_lock_the_engine() {
+        use crate::license_token::{test_support, unix_now};
+        let key = test_support::test_public_key();
+        let now = unix_now();
+
+        // Locked by default: analyses answer 402 with CORS so the UI can read it.
+        apply_license_line("LICENSE -", &key);
+        let locked = raw_call_enforcing(|port, token| format!(
+            "POST /analysis/pls HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: tauri://localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: 2\r\n\r\n{{}}"));
+        assert!(locked.starts_with("HTTP/1.1 402"), "{locked}");
+        assert!(locked.contains("subscription_required"));
+        assert!(locked.contains("Access-Control-Allow-Origin: tauri://localhost"));
+        // Saving still works while locked.
+        let health = raw_call_enforcing(|port, token| format!(
+            "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\n\r\n"));
+        assert!(health.starts_with("HTTP/1.1 200"), "{health}");
+
+        // A valid license unlocks.
+        assert!(apply_license_line(&format!("LICENSE {}\n", test_support::sign(&test_support::claims(now))), &key));
+        assert!(license_active());
+
+        // Forged, expired and future-dated licenses lock again.
+        apply_license_line("LICENSE not-a-license", &key);
+        assert!(!license_active());
+        let mut expired = test_support::claims(now - 10 * 86_400);
+        expired.valid_until = now - 1;
+        apply_license_line(&format!("LICENSE {}", test_support::sign(&expired)), &key);
+        assert!(!license_active());
+        apply_license_line(&format!("LICENSE {}", test_support::sign(&test_support::claims(now + 86_400))), &key);
+        assert!(!license_active(), "issued in the future = clock set back");
+
+        apply_license_line(&format!("LICENSE {}", test_support::sign(&test_support::claims(now))), &key);
+        assert!(license_active());
+        apply_license_line("LICENSE -", &key);
+        assert!(!license_active());
+        assert!(!apply_license_line("HELLO", &key));
+    }
+
+    fn raw_call_enforcing(request: impl FnOnce(u16, &str) -> String) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let session = Session { token: new_session_token(), port, allow_dev_origin: false, enforce_license: true };
+        let text = request(port, &session.token);
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        let worker = thread::spawn(move || handle(listener.accept().unwrap().0, &session).unwrap());
+        client.write_all(text.as_bytes()).unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        worker.join().unwrap();
+        response
     }
 }

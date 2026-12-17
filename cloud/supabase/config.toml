@@ -1,0 +1,49 @@
+# Supabase CLI configuration for StatSEM's account/licensing backend.
+# Local:  supabase start && supabase functions serve --env-file supabase/functions/.env
+# Deploy: supabase link --project-ref <ref> && supabase db push --remote && supabase functions deploy
+
+project_id = "statsem"
+
+[api]
+port = 54321
+
+[db]
+port = 54322
+major_version = 15
+
+[auth]
+# The website (web/) — production URL goes in the hosted project's settings.
+site_url = "http://localhost:5190"
+additional_redirect_urls = ["http://localhost:5190/**"]
+enable_signup = true
+
+[auth.email]
+enabled = true
+enable_confirmations = true
+
+[auth.external.google]
+enabled = true
+client_id = "env(GOOGLE_CLIENT_ID)"
+secret = "env(GOOGLE_CLIENT_SECRET)"
+skip_nonce_check = false
+
+[auth.external.azure]
+enabled = true
+client_id = "env(AZURE_CLIENT_ID)"
+secret = "env(AZURE_CLIENT_SECRET)"
+# "common" accepts personal Microsoft accounts and work/school accounts.
+url = "https://login.microsoftonline.com/common"
+
+# Functions called by the desktop app or Razorpay authenticate themselves
+# (refresh token / webhook signature), not with a Supabase user JWT.
+[functions.razorpay-webhook]
+verify_jwt = false
+
+[functions.desktop-exchange]
+verify_jwt = false
+
+[functions.license-check]
+verify_jwt = false
+
+[functions.device-signout]
+verify_jwt = false

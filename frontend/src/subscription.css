@@ -1,0 +1,186 @@
+/* Sign-in screen, subscription lock overlay and banners. */
+
+.sub-screen {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-bg-raised);
+  color: var(--color-text-primary);
+  z-index: 5000;
+}
+
+.sub-drag-strip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 40px;
+}
+
+.sub-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(9, 9, 11, 0.45);
+  backdrop-filter: blur(4px);
+  z-index: 5000;
+}
+
+.sub-card {
+  width: min(440px, calc(100vw - 48px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 32px 32px 26px;
+  text-align: center;
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border-default);
+  border-radius: 14px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.18);
+}
+
+.sub-card h1 {
+  margin: 4px 0 0;
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--color-text-primary);
+}
+
+.sub-card p { margin: 0; line-height: 1.5; font-size: var(--text-base); }
+
+.sub-logo {
+  box-sizing: border-box;
+  width: 52px;
+  height: 52px;
+  padding: 8px;
+  border-radius: 12px;
+  background: var(--color-accent);
+}
+
+.sub-muted { color: var(--color-text-muted); }
+.sub-small { font-size: var(--text-xs) !important; }
+.sub-error { color: var(--color-red); font-size: var(--text-sm); }
+
+.sub-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.sub-actions--stack { flex-direction: column; width: 100%; }
+
+.sub-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 8px;
+  border: 1px solid var(--color-accent);
+  background: var(--color-accent);
+  color: var(--color-text-inverse);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  cursor: pointer;
+}
+.sub-btn:hover { background: var(--color-accent-hover); }
+.sub-btn:disabled { opacity: 0.6; cursor: default; }
+.sub-btn--secondary {
+  background: var(--color-bg-surface);
+  border-color: var(--color-border-strong);
+  color: var(--color-text-primary);
+}
+.sub-btn--secondary:hover { background: var(--color-bg-surface-hover); }
+.sub-btn--wide { width: 100%; }
+.sub-btn--link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--color-accent);
+  font: inherit;
+  cursor: pointer;
+}
+.sub-btn--link:hover { text-decoration: underline; }
+
+.sub-waiting {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+.sub-spinner { font-size: 18px; }
+
+.sub-devices {
+  width: 100%;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  text-align: left;
+  font-size: var(--text-sm);
+}
+.sub-devices li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 8px;
+  margin-top: 6px;
+}
+.sub-devices .material-symbols-outlined { font-size: 18px; color: var(--color-text-muted); }
+
+.sub-banner {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 32px);
+  padding: 8px 10px 8px 14px;
+  border-radius: 10px;
+  font-size: var(--text-sm);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+  z-index: 4000;
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border-default);
+  color: var(--color-text-primary);
+}
+.sub-banner .material-symbols-outlined { font-size: 18px; }
+.sub-banner--warn > .material-symbols-outlined:first-child { color: var(--color-amber); }
+.sub-banner--info > .material-symbols-outlined:first-child { color: var(--color-accent); }
+.sub-banner__action {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: none;
+  background: var(--color-accent);
+  color: var(--color-text-inverse);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sub-banner__close {
+  display: flex;
+  border: none;
+  background: none;
+  padding: 2px;
+  cursor: pointer;
+  color: var(--color-text-muted);
+}
+
+/* Settings → General → Account */
+.sub-account-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.sub-account-value { font-size: var(--text-sm); color: var(--color-text-secondary); text-align: right; }

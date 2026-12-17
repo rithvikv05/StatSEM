@@ -4,6 +4,8 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App.tsx'
 import { initializeBackend } from './utils/api.ts'
+import { initializeSubscription } from './utils/subscription.ts'
+import SubscriptionGate from './components/SubscriptionGate.tsx'
 import { startCatalogSync } from './utils/study-catalog.ts'
 import { invoke } from '@tauri-apps/api/core'
 import './index.css'
@@ -40,11 +42,13 @@ const prepareDesktopPlatform = async () => {
   document.documentElement.dataset.desktopPlatform = platform
 }
 
-Promise.all([initializeBackend(), prepareDesktopPlatform()]).then(() => {
+Promise.all([initializeBackend(), prepareDesktopPlatform(), initializeSubscription()]).then(() => {
   startCatalogSync()
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <App />
+      <SubscriptionGate>
+        <App />
+      </SubscriptionGate>
     </StrictMode>,
   )
 }).catch((error) => {

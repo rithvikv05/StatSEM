@@ -20,6 +20,7 @@ pub mod grouping;
 pub mod hcm;
 pub mod imputation;
 pub mod inference;
+pub mod license_token;
 pub mod external_url;
 mod linalg;
 pub mod matrix;

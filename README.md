@@ -27,6 +27,11 @@ npm run dev
 The development hook builds the Rust sidecar, starts Vite on port 5185, and
 launches the desktop app. The backend starts and stops with the app.
 
+The app requires a StatSEM subscription. To develop without the license
+server, run `STATSEM_LICENSE_DISABLED=1 npm run dev` (debug builds only). See
+[docs/SUBSCRIPTIONS.md](docs/SUBSCRIPTIONS.md) for the account website, the
+Supabase backend and Razorpay setup.
+
 ## Build an installer
 
 ```sh
@@ -36,6 +41,8 @@ npm run build
 The build hook compiles the backend, places the target-specific executable in
 `src-tauri/binaries/`, and builds the frontend before Tauri packages the app.
 Installers are generated under `src-tauri/target/release/bundle/`.
+Release builds need `STATSEM_LICENSE_PUBLIC_KEY`, `STATSEM_API_URL` and
+`STATSEM_WEB_URL` (see docs/SUBSCRIPTIONS.md).
 Generated sidecars, dependency directories, and build output are ignored by Git.
 
 ## Checks
@@ -50,7 +57,9 @@ cargo check --locked --manifest-path src-tauri/Cargo.toml
 ## Source layout
 
 - `frontend/`: React UI, model editor, results views, and local assets
-- `src-tauri/`: desktop shell, licensing, sidecar lifecycle, and macOS titlebar
+- `src-tauri/`: desktop shell, subscription licensing, sidecar lifecycle, and macOS titlebar
+- `cloud/`: Supabase database migrations and Edge Functions (accounts, Razorpay, licenses)
+- `web/`: account website (sign-up, pricing, checkout, account, desktop sign-in)
 - `backend-rust/`: native statistics engine, local HTTP server, and SQLite storage
 - `backend-rust/tests/`: Rust integration tests and their required reference data
 - `tools/prepare-sidecar.mjs`: build and stage the backend for Tauri

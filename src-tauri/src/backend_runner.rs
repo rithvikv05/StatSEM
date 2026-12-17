@@ -9,7 +9,8 @@ use tauri::{AppHandle, Manager};
 struct BackendProcess {
     child: Child,
     /// Held open for the app's lifetime; the engine exits when it closes.
-    _lifeline: std::process::ChildStdin,
+    /// Also carries `LICENSE ...` lines (see subscription::Monitor::publish).
+    lifeline: std::process::ChildStdin,
     url: String,
     /// Per-launch secret required by every backend request. Never logged.
     token: String,
@@ -91,6 +92,8 @@ pub fn start_backend(app: &AppHandle) -> Result<(), String> {
         cmd.env("STATSEM_ALLOW_DEV_ORIGIN", "1");
     } else {
         cmd.env_remove("STATSEM_ALLOW_DEV_ORIGIN");
+        // The engine's development-only license bypass must never reach users.
+        cmd.env_remove("STATSEM_LICENSE_DISABLED");
     }
 
     // Keep backend working directory outside `src-tauri/` so `tauri dev`
@@ -131,7 +134,7 @@ pub fn start_backend(app: &AppHandle) -> Result<(), String> {
         Ok(((url, token), lifeline)) => {
             log::info!("Rust backend PID {} ready at {}", child.id(), url);
             *BACKEND_CHILD.lock().map_err(|e| e.to_string())? =
-                Some(BackendProcess { child, _lifeline: lifeline, url, token });
+                Some(BackendProcess { child, lifeline, url, token });
             Ok(())
         }
         Err(error) => {
@@ -152,6 +155,16 @@ fn parse_ready_line(line: &str) -> Option<(String, String)> {
         .is_some_and(|port| port.parse::<u16>().is_ok_and(|p| p != 0));
     let token_ok = token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit());
     (port_ok && token_ok && parts.next().is_none()).then(|| (url.to_owned(), token.to_owned()))
+}
+
+/// Writes one control line (e.g. `LICENSE <token>`) to the engine's stdin.
+pub fn send_engine_line(line: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut process = BACKEND_CHILD.lock().map_err(|e| e.to_string())?;
+    let backend = process.as_mut().ok_or("Rust backend is not running")?;
+    writeln!(backend.lifeline, "{line}")
+        .and_then(|_| backend.lifeline.flush())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

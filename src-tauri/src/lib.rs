@@ -1,7 +1,9 @@
 mod backend_runner;
 #[path = "../../backend-rust/src/external_url.rs"]
 mod external_url;
-// mod license;
+#[path = "../../backend-rust/src/license_token.rs"]
+mod license_token;
+mod subscription;
 #[cfg(target_os = "macos")]
 mod macos_titlebar;
 
@@ -35,6 +37,9 @@ pub fn run() {
             }
 
             backend_runner::start_backend(app.handle()).map_err(std::io::Error::other)?;
+            // Loads the cached license (works offline), tells the engine, then
+            // keeps checking in the background.
+            subscription::init(app.handle()).map_err(std::io::Error::other)?;
 
             Ok(())
         })
@@ -64,12 +69,12 @@ pub fn run() {
             backend_runner::backend_session,
             desktop_platform,
             open_url,
-            // license::get_license_status,
-            // license::activate_license,
-            // license::deactivate_license,
-            // license::get_machine_fingerprint,
-            // license::export_license_token,
-            // license::dev_mint_token,
+            subscription::subscription_status,
+            subscription::subscription_sign_in,
+            subscription::subscription_cancel_sign_in,
+            subscription::subscription_refresh,
+            subscription::subscription_sign_out,
+            subscription::subscription_open_page,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

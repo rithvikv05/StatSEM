@@ -29,6 +29,9 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
   // The engine answers 503 when its connection limit is reached; retry briefly.
   for (let attempt = 0; ; attempt++) {
     const response = await nativeFetch(input, { ...init, headers });
+    // The engine refuses analyses without an active subscription: re-check so
+    // the renew screen appears (and a just-renewed plan is picked up).
+    if (response.status === 402) void import('./subscription').then(({ refreshSubscription }) => refreshSubscription());
     if (response.status !== 503 || attempt >= 4) return response;
     await new Promise(resolve => setTimeout(resolve, 250 * 2 ** attempt));
   }

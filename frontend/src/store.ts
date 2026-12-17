@@ -4,15 +4,6 @@ import type { ParsedDataset } from './utils/dataset-parser';
 import { api } from './utils/api';
 import { DEFAULT_DECIMAL_DIGITS, normalizeDecimalDigits } from './utils/number-format';
 import type { MgaReport, MgaReportSummary, PermutationReport } from './mga/types';
-import {
-  type LicenseStatus,
-  getLicenseStatus,
-  activateLicense,
-  deactivateLicense,
-  getMachineFingerprint,
-  devMintToken,
-  clearCachedToken,
-} from './utils/license';
 
 export type ShapeType = 'circle' | 'rect' | 'hexagon' | 'octagon';
 
@@ -124,14 +115,6 @@ export interface AppSettings {
   canvasRecentBgColors?: string[];
 }
 
-export const LICENSE_INFO = {
-  type: 'Faculty Multi-Seat',
-  licensee: 'Academic Licensee',
-  key: 'STATSEM-8492-7104-FAC-2026',
-  expiryDate: 'Dec 31, 2026',
-  daysRemaining: 108,
-};
-
 export interface DeleteConfirmDialog {
   title?: string;
   message?: string;
@@ -177,15 +160,6 @@ interface AppState {
   settingsActiveTab: 'about' | 'appearance' | 'calculation' | 'canvas';
   setSettingsActiveTab: (tab: 'about' | 'appearance' | 'calculation' | 'canvas') => void;
   openSettings: (tab?: 'about' | 'appearance' | 'calculation' | 'canvas') => void;
-  isLicenseActive: boolean;
-  setIsLicenseActive: (active: boolean) => void;
-  licenseStatus: LicenseStatus | null;
-  isLicenseLoading: boolean;
-  machineFingerprint: string;
-  loadLicenseStatus: () => Promise<void>;
-  activateLicenseKey: (tokenString: string) => Promise<{ success: boolean; error?: string }>;
-  deactivateLicenseKey: () => Promise<{ success: boolean; error?: string }>;
-  devMintLicense: (licensee: string, tier: string, mode: string, daysValid: number) => Promise<string>;
   isSidebarCollapsed: boolean;
   toggleSidebar: () => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
@@ -331,7 +305,7 @@ const INITIAL_SETTINGS: AppSettings = {
   canvasRecentBgColors: [],
 };
 
-type SavedState = Pick<AppState, 'workspaces' | 'archivedWorkspaces' | 'studies' | 'models' | 'datasetsByStudy' | 'lastUsedDatasetByStudy' | 'activeWorkspaceId' | 'theme' | 'settings' | 'isSidebarCollapsed' | 'isLicenseActive'>;
+type SavedState = Pick<AppState, 'workspaces' | 'archivedWorkspaces' | 'studies' | 'models' | 'datasetsByStudy' | 'lastUsedDatasetByStudy' | 'activeWorkspaceId' | 'theme' | 'settings' | 'isSidebarCollapsed'>;
 
 // Zustand invokes persistence on every state update, including transient
 // canvas and menu updates. Avoid repeatedly serializing all dataset rows when
@@ -394,72 +368,6 @@ export const useStore = create<AppState>()(
       settingsActiveTab: 'about',
       setSettingsActiveTab: (tab) => set({ settingsActiveTab: tab }),
       openSettings: (tab = 'about') => set({ isSettingsOpen: true, settingsActiveTab: tab }),
-      isLicenseActive: true,
-      setIsLicenseActive: (active) => set({ isLicenseActive: active }),
-      licenseStatus: null,
-      isLicenseLoading: false,
-      machineFingerprint: '',
-      loadLicenseStatus: async () => {
-        // Licensing disabled
-        set({ isLicenseActive: true, isLicenseLoading: false });
-        /*
-        set({ isLicenseLoading: true });
-        try {
-          const [status, fp] = await Promise.all([
-            getLicenseStatus(),
-            getMachineFingerprint().catch(() => ''),
-          ]);
-          // License initialization can create a development token while an
-          // early workspace request is still reading the old token state.
-          clearCachedToken();
-          set({
-            licenseStatus: status,
-            isLicenseActive: status.is_valid,
-            machineFingerprint: fp || status.machine_id,
-            isLicenseLoading: false,
-          });
-        } catch (err) {
-          console.error('[store] loadLicenseStatus error:', err);
-          set({ isLicenseLoading: false });
-        }
-        */
-      },
-      activateLicenseKey: async (tokenString: string) => {
-        set({ isLicenseLoading: true });
-        try {
-          const status = await activateLicense(tokenString);
-          clearCachedToken();
-          set({
-            licenseStatus: status,
-            isLicenseActive: status.is_valid,
-            isLicenseLoading: false,
-          });
-          return { success: status.is_valid, error: status.error || undefined };
-        } catch (err: any) {
-          set({ isLicenseLoading: false });
-          return { success: false, error: String(err?.message || err) };
-        }
-      },
-      deactivateLicenseKey: async () => {
-        set({ isLicenseLoading: true });
-        try {
-          await deactivateLicense();
-          clearCachedToken();
-          const status = await getLicenseStatus();
-          set({
-            licenseStatus: status,
-            isLicenseActive: status.is_valid,
-            isLicenseLoading: false,
-          });
-          return { success: true };
-        } catch (err: any) {
-          set({ isLicenseLoading: false });
-          return { success: false, error: String(err?.message || err) };
-        }
-      },
-      devMintLicense: async (licensee: string, tier: string, mode: string, daysValid: number) => {
-        return await devMintToken(licensee, tier, mode, daysValid);
-      },
       isSidebarCollapsed: false,
       toggleSidebar: () => set((state) => {
         if (state.settings.lockExpandedSidebar) {
@@ -1562,7 +1470,6 @@ export const useStore = create<AppState>()(
         theme: state.theme,
         settings: state.settings,
         isSidebarCollapsed: state.isSidebarCollapsed,
-        isLicenseActive: state.isLicenseActive,
       }), // only persist these fields
       migrate: (persistedState: any, version: number) => {
         if (version === 0 && persistedState?.settings?.decimalDigits === 3) {
